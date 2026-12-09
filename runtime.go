@@ -65,10 +65,12 @@ type App struct {
 	serviceOrder  []string
 	funcs         map[string]*boundCallable
 	funcOrder     []string
-	signals       map[string]*boundSignal
-	signalOrder   []string
-	eventHandlers map[string]map[int]func(any)
-	nextEventID   int
+	signals        map[string]*boundSignal
+	signalOrder    []string
+	components     map[string]*boundComponent
+	componentOrder []string
+	eventHandlers  map[string]map[int]func(any)
+	nextEventID    int
 
 	cacheMu    sync.Mutex
 	bundle     *Bundle // decoded prebuilt bundle (from Options.Bundle, Options.Bytecode, or SetPrebuilt)
@@ -1079,12 +1081,14 @@ type session struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	graph        *engine.ModuleGraph
-	entryCode    *bytecode.Function
-	entryEnv     *engine.ModuleEnv
-	hooks        map[string]exportHook
-	keys         propKeys
-	pendingAsync sync.WaitGroup
+	graph         *engine.ModuleGraph
+	entryCode     *bytecode.Function
+	entryEnv      *engine.ModuleEnv
+	hooks         map[string]exportHook
+	keys          propKeys
+	activePainter *ui.Painter
+	painterObj    *engine.Object
+	pendingAsync  sync.WaitGroup
 
 	// Event listeners for Go -> TS events (onEvent)
 	evMu      sync.Mutex

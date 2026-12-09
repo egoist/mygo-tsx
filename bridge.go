@@ -709,6 +709,10 @@ func (s *session) installGoModule() {
 	for _, name := range s.app.funcOrder {
 		funcs = append(funcs, s.app.funcs[name])
 	}
+	components := make([]*boundComponent, 0, len(s.app.componentOrder))
+	for _, name := range s.app.componentOrder {
+		components = append(components, s.app.components[name])
+	}
 	s.app.mu.RUnlock()
 
 	for _, svc := range services {
@@ -723,6 +727,12 @@ func (s *session) installGoModule() {
 	for _, fn := range funcs {
 		fnObj := s.wrapCallable(fn)
 		goObj.DefineOwnDataFast(r, r.KeyFromGoString(fn.name), engine.ObjectValue(fnObj), attrDefault)
+	}
+
+	for _, comp := range components {
+		sentinel := r.NewObject()
+		sentinel.SetInternal(comp)
+		goObj.DefineOwnDataFast(r, r.KeyFromGoString(comp.name), engine.ObjectValue(sentinel), attrDefault)
 	}
 
 	// useSignal(name) -> [getter, setter] backed by Go *ui.Signal[T]
@@ -803,7 +813,7 @@ func (a *App) goExportNames() []string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 
-	names := make([]string, 0, 3+len(a.serviceOrder)+len(a.funcOrder))
+	names := make([]string, 0, 3+len(a.serviceOrder)+len(a.funcOrder)+len(a.componentOrder))
 	names = append(names, "useSignal", "onEvent", "emit")
 	seen := map[string]bool{"useSignal": true, "onEvent": true, "emit": true}
 	for _, n := range a.serviceOrder {
@@ -813,6 +823,12 @@ func (a *App) goExportNames() []string {
 		}
 	}
 	for _, n := range a.funcOrder {
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	for _, n := range a.componentOrder {
 		if !seen[n] {
 			seen[n] = true
 			names = append(names, n)

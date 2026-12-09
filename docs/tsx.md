@@ -35,15 +35,17 @@ native GPU UI tree, so choosing between them is about workflow and tradeoffs:
 **Stick with pure Go (`package ui`) when:**
 - **Minimal binary size is the top priority** and you do not want to link the
   `moejs` bytecode VM.
-- **You rely heavily on Go-only `ui` APIs** such as custom `ui.Painter` canvas
-  drawing, shaders, or Go widget packages (`ui/editor`, `ui/richtext`,
-  `ui/chart`, `plugins/terminal`).
 - **You prefer one language end-to-end** with Go's compiler, refactorings, and
   profiler covering both logic and views.
+- **You have tight per-frame/per-pixel drawing loops** where calling directly
+  into Go `ui.Painter` avoids JS call overhead (though you can still embed that
+  Go widget inside a TSX view with `app.Component`).
 
-Both approaches also mix freely in a single application—different windows (or
-even subtrees via `ui.View` / `app.ViewFunc()`) can be written in pure Go or
-TSX as needed.
+Both approaches also mix freely in a single application: `<Canvas>` exposes
+`ui.Painter` directly in TSX, and any Go widget package (`ui/editor`,
+`ui/richtext`, `ui/chart`, `ui/markdown`, `plugins/terminal`, `ui/shader`) can
+be embedded as a TSX tag via `app.Component` without bloating apps that don't
+import them.
 
 ## Quick Start
 
@@ -198,6 +200,60 @@ unsub := app.On("saved", func(payload any) { ... })
 import { onEvent, emit } from "mygo/go"
 onEvent("progress", (p) => setPct(p.pct))
 emit("saved", { id: 1 })
+```
+
+### Custom Drawing (`<Canvas>`, `onDraw`, `createPath`)
+
+Every element supports `onDraw={(p, rect) => ...}` (and `<Canvas>` as a
+shorthand) backed directly by MyGo's GPU `ui.Painter` and `ui.Path`:
+
+```tsx
+import { Canvas, createPath } from "mygo/ui"
+
+const wave = createPath().moveTo(0, 60).quadTo(80, 10, 160, 60)
+
+export function Sparkline() {
+  return (
+    <Canvas
+      style={{ width: 160, height: 80 }}
+      onDraw={(p, r) => {
+        p.fill(r.x, r.y, r.width, r.height, "surface", 8)
+        p.strokePath(wave, 2, "accent")
+        p.fillCircle(r.x + r.width - 12, r.y + 60, 4, "accent")
+      }}
+    />
+  )
+}
+```
+
+### Embedding Go Widgets & Shaders (`app.Component` / `tsx.TypedComponent`)
+
+Any optional Go widget package (`ui/editor`, `ui/richtext`, `ui/chart`,
+`ui/markdown`, `plugins/terminal`, `ui/shader`, or your own `ui.Painter`
+component) can be exposed to TSX as a first-class tag without bloating apps that
+don't import it:
+
+```go
+type EditorProps struct {
+	Value    string `json:"value,omitempty"`
+	Language string `json:"language,omitempty"`
+}
+
+tsx.TypedComponent[EditorProps](app, "CodeEditor", func(p tsx.Props) {
+	ed := editor.New(p.StringSignal("value", ""), editor.Options{
+		Language: p.String("language"),
+	})
+	p.ApplyCommon(ed)
+})
+```
+
+`mygo generate` emits strongly-typed JSX props for `CodeEditor` under
+`"mygo/go"`:
+
+```tsx
+import { CodeEditor } from "mygo/go"
+
+<CodeEditor value={source} language="go" style={{ grow: 1, width: "fill" }} />
 ```
 
 ## Running TypeScript & Calling TS from Go

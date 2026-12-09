@@ -17,6 +17,7 @@ const (
 	elemColumn
 	elemRow
 	elemBox
+	elemCanvas
 	elemZStack
 	elemScrollView
 	elemSpacer
@@ -73,6 +74,7 @@ var intrinsicTags = map[string]elemKind{
 	"box":            elemBox,
 	"div":            elemBox,
 	"view":           elemBox,
+	"canvas":         elemCanvas,
 	"zstack":         elemZStack,
 	"scrollview":     elemScrollView,
 	"scroll":         elemScrollView,
@@ -136,6 +138,7 @@ var uiComponentExports = []struct {
 	{"Column", elemColumn},
 	{"Row", elemRow},
 	{"Box", elemBox},
+	{"Canvas", elemCanvas},
 	{"ZStack", elemZStack},
 	{"ScrollView", elemScrollView},
 	{"Spacer", elemSpacer},
@@ -215,6 +218,11 @@ type propKeys struct {
 	onChange           engine.PropertyKey
 	onSubmit           engine.PropertyKey
 	onActivate         engine.PropertyKey
+	onDraw             engine.PropertyKey
+	x                  engine.PropertyKey
+	y                  engine.PropertyKey
+	width              engine.PropertyKey
+	height             engine.PropertyKey
 	placeholder        engine.PropertyKey
 	password           engine.PropertyKey
 	multiline          engine.PropertyKey
@@ -272,6 +280,11 @@ func (k *propKeys) init(r *engine.Realm) {
 	k.onChange = r.KeyFromGoString("onChange")
 	k.onSubmit = r.KeyFromGoString("onSubmit")
 	k.onActivate = r.KeyFromGoString("onActivate")
+	k.onDraw = r.KeyFromGoString("onDraw")
+	k.x = r.KeyFromGoString("x")
+	k.y = r.KeyFromGoString("y")
+	k.width = r.KeyFromGoString("width")
+	k.height = r.KeyFromGoString("height")
 	k.placeholder = r.KeyFromGoString("placeholder")
 	k.password = r.KeyFromGoString("password")
 	k.multiline = r.KeyFromGoString("multiline")
@@ -309,7 +322,7 @@ func uiExportNames() []string {
 	names = append(names,
 		"createSignal", "createMemo", "createEffect",
 		"batch", "untrack", "onCleanup", "flush",
-		"createStyle", "onShortcut",
+		"createStyle", "createPath", "onShortcut",
 		"toast", "toastAction", "openURL", "clipboard",
 		"useTheme", "setTheme", "announce",
 	)
@@ -346,6 +359,7 @@ func (s *session) installUIModule() {
 	def("onCleanup", 1, s.jsOnCleanup)
 	def("flush", 0, s.jsFlush)
 	def("createStyle", 1, s.jsCreateStyle)
+	def("createPath", 0, s.jsCreatePath)
 	def("onShortcut", 2, s.jsOnShortcut)
 	def("toast", 1, s.jsToast)
 	def("toastAction", 3, s.jsToastAction)
@@ -414,6 +428,9 @@ func (s *session) jsMount(r *engine.Realm, _ engine.Value, args []engine.Value) 
 		o := tag.AsObject()
 		if kind, ok := o.Internal().(elemKind); ok {
 			return s.mountElement(kind, propsVal, childrenVal)
+		}
+		if comp, ok := o.Internal().(*boundComponent); ok {
+			return s.mountGoComponent(comp, propsVal, childrenVal)
 		}
 		// 2. User-defined function component
 		if engine.IsCallable(tag) {
@@ -487,7 +504,7 @@ func (s *session) mountElement(kind elemKind, propsVal, childrenVal engine.Value
 		s.mountElementChildren(el, childrenVal)
 		return s.wrapElement(el), nil
 
-	case elemBox:
+	case elemBox, elemCanvas:
 		el := ui.Box()
 		s.applyCommonProps(el, props, propsVal)
 		s.mountElementChildren(el, childrenVal)
@@ -1570,6 +1587,9 @@ func (s *session) applyCommonProps(el ui.Element, props *engine.Object, propsVal
 		})
 	}
 
+	// Custom GPU drawing: onDraw={(p, rect) => ...}
+	s.wireOnDraw(el, props)
+
 	// Ref callback: ref={(el) => ...}
 	if fn := s.getCallbackProp(props, s.keys.ref); fn != nil {
 		if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{s.wrapElement(el)}); err != nil {
@@ -1579,11 +1599,17 @@ func (s *session) applyCommonProps(el ui.Element, props *engine.Object, propsVal
 }
 
 func (s *session) wrapElement(el ui.Element) engine.Value {
-	o := s.r.NewObjectCap(3)
+	o := s.r.NewObjectCap(4)
 	o.SetInternal(el)
 	o.DefineOwnDataFast(s.r, s.r.KeyFromGoString("focus"), engine.ObjectValue(
 		s.r.NewNativeFunction(s.r.InternGoString("focus"), 0, func(_ *engine.Realm, _ engine.Value, _ []engine.Value) (engine.Value, error) {
 			el.Focus()
+			return engine.Undefined(), nil
+		}),
+	), attrDefault)
+	o.DefineOwnDataFast(s.r, s.r.KeyFromGoString("repaint"), engine.ObjectValue(
+		s.r.NewNativeFunction(s.r.InternGoString("repaint"), 0, func(_ *engine.Realm, _ engine.Value, _ []engine.Value) (engine.Value, error) {
+			el.Repaint()
 			return engine.Undefined(), nil
 		}),
 	), attrDefault)

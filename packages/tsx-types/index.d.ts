@@ -12,6 +12,7 @@ declare namespace JSX {
     box: import("mygo/ui").ContainerProps;
     div: import("mygo/ui").ContainerProps;
     view: import("mygo/ui").ContainerProps;
+    canvas: import("mygo/ui").ContainerProps;
     zstack: import("mygo/ui").ContainerProps;
     scrollview: import("mygo/ui").ScrollViewProps;
     spacer: import("mygo/ui").CommonProps;
@@ -174,9 +175,68 @@ declare module "mygo/ui" {
   export type CompiledStyle = { readonly __compiledStyle: unique symbol };
   export type StyleProp = Style | CompiledStyle | false | null | undefined | StyleProp[];
 
+  export interface Rect {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }
+
+  export interface DrawTextOptions {
+    color?: ColorToken;
+    fontSize?: number;
+    fontWeight?: number | "thin" | "light" | "regular" | "normal" | "medium" | "semibold" | "bold" | "black";
+    font?: string;
+    maxWidth?: number;
+  }
+
+  export interface Path {
+    reset(): Path;
+    moveTo(x: number, y: number): Path;
+    lineTo(x: number, y: number): Path;
+    quadTo(cx: number, cy: number, x: number, y: number): Path;
+    cubeTo(c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number): Path;
+    circle(cx: number, cy: number, radius: number): Path;
+    close(): Path;
+    cap(style: "round" | "butt" | "square"): Path;
+    join(style: "round" | "miter" | "bevel"): Path;
+    miterLimit(limit: number): Path;
+    dash(offset: number, lengths: number[]): Path;
+    fillRule(rule: "nonzero" | "evenodd"): Path;
+    trim(from: number, to: number): Path;
+    contains(x: number, y: number): boolean;
+    bounds(): Rect;
+  }
+
+  export interface Painter {
+    fill(x: number, y: number, w: number, h: number, color: ColorToken, radius?: number): void;
+    border(x: number, y: number, w: number, h: number, color: ColorToken, width: number, radius?: number): void;
+    strokeDashed(x: number, y: number, w: number, h: number, color: ColorToken, radius: number, width: number): void;
+    shadow(x: number, y: number, w: number, h: number, radius: number, ox: number, oy: number, blur: number, spread: number, color: ColorToken): void;
+    insetShadow(x: number, y: number, w: number, h: number, radius: number, ox: number, oy: number, blur: number, spread: number, color: ColorToken): void;
+    fillCircle(cx: number, cy: number, radius: number, color: ColorToken): void;
+    strokeCircle(cx: number, cy: number, radius: number, width: number, color: ColorToken): void;
+    line(x0: number, y0: number, x1: number, y1: number, width: number, color: ColorToken): void;
+    polyline(points: [number, number][], width: number, color: ColorToken): void;
+    fillPath(path: Path, color: ColorToken): void;
+    strokePath(path: Path, width: number, color: ColorToken): void;
+    text(str: string, x: number, y: number, opts?: DrawTextOptions): void;
+    clip(x: number, y: number, w: number, h: number, radius: number, fn: () => void): void;
+    clipPath(path: Path, fn: () => void): void;
+    animationFrame(): void;
+    repaintNext(): void;
+    repaintAfter(ms: number): void;
+    hovered(): boolean;
+    pressed(): boolean;
+    disabled(): boolean;
+    scale(): number;
+    now(): number;
+  }
+
   export interface ElementRef {
     focus(): void;
-    bounds(): { x: number; y: number; width: number; height: number };
+    repaint(): void;
+    bounds(): Rect;
     scrollTo(x: number, y: number): void;
   }
 
@@ -226,6 +286,7 @@ declare module "mygo/ui" {
     onKey?: (ev: KeyEvent) => boolean | void;
     onKeyUp?: (ev: KeyEvent) => boolean | void;
     onScroll?: (ev: ScrollEvent) => boolean | void;
+    onDraw?: (p: Painter, rect: Rect) => void;
   }
 
   export interface ContainerProps extends CommonProps {
@@ -345,6 +406,7 @@ declare module "mygo/ui" {
   export function Column(props: ContainerProps): JSX.Element;
   export function Row(props: ContainerProps): JSX.Element;
   export function Box(props: ContainerProps): JSX.Element;
+  export function Canvas(props: ContainerProps): JSX.Element;
   export function ZStack(props: ContainerProps): JSX.Element;
   export function ScrollView(props: ScrollViewProps): JSX.Element;
   export function Spacer(props?: CommonProps): JSX.Element;
@@ -401,6 +463,7 @@ declare module "mygo/ui" {
   export function onCleanup(fn: () => void): void;
   export function flush(): void;
   export function createStyle(style: Style): CompiledStyle;
+  export function createPath(): Path;
   export function onShortcut(shortcut: string, handler: () => void): void;
   export function toast(message: string): void;
   export function toastAction(message: string, label: string, action: () => void): void;

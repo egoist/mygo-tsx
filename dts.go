@@ -81,6 +81,19 @@ func (a *App) generateTypes() string {
 		}
 	}
 
+	// Custom Go UI components (app.Component / tsx.TypedComponent)
+	if len(a.componentOrder) > 0 {
+		b.WriteString("\n")
+		for _, name := range a.componentOrder {
+			comp := a.components[name]
+			propsExpr := `import("mygo/ui").ContainerProps & Record<string, any>`
+			if comp.propsType != nil {
+				propsExpr = `import("mygo/ui").ContainerProps & ` + gen.tsType(comp.propsType)
+			}
+			b.WriteString(fmt.Sprintf("  export function %s(props?: %s): JSX.Element;\n", comp.name, propsExpr))
+		}
+	}
+
 	// Referenced Go struct interfaces
 	if len(gen.order) > 0 {
 		b.WriteString("\n")

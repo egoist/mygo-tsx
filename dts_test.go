@@ -3,6 +3,7 @@
 package tsx
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,12 +13,29 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type dtsItem struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+type dtsMathService struct{}
+
+func (dtsMathService) Add(a, b int) int                               { return a + b }
+func (dtsMathService) SlowDouble(_ context.Context, n int) (int, error) { return n * 2, nil }
+func (dtsMathService) MakeItem(id int, name string) dtsItem           { return dtsItem{ID: id, Name: name} }
+
+type dtsCardProps struct {
+	Heading string `json:"heading"`
+	Value   string `json:"value,omitempty"`
+}
+
 func TestGenerateTSXTypesHook(t *testing.T) {
-	app := New(Options{Source: `export default function App() {}`})
+	app := New()
 	defer app.Close()
 
-	app.BindAs("Math", mathService{})
+	app.BindAs("Math", dtsMathService{})
 	BindSignal(app, "count", ui.NewSignal(0))
+	TypedComponent[dtsCardProps](app, "CustomCard", func(p Props) {})
 
 	out := filepath.Join(t.TempDir(), "mygo.d.ts")
 	if err := tsxgen.Write(out); err != nil {
@@ -34,11 +52,13 @@ func TestGenerateTSXTypesHook(t *testing.T) {
 		`export namespace Math`,
 		`export function add(arg0: number, arg1: number): number;`,
 		`export function slowDouble(arg0: number): Promise<number>;`,
-		`export interface testItem`,
+		`export interface dtsItem`,
+		`export function CustomCard(props?: import("mygo/ui").ContainerProps & dtsCardProps): JSX.Element;`,
+		`export interface dtsCardProps`,
 		`"count": number;`,
 	} {
 		if !strings.Contains(dts, want) {
-			t.Errorf("generated mygo.d.ts missing %q\ndts tail:\n%s", want, dts[max(0, len(dts)-1200):])
+			t.Errorf("generated mygo.d.ts missing %q\ndts:\n%s", want, dts)
 		}
 	}
 }
