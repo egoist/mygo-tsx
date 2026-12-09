@@ -260,7 +260,7 @@ export default function App() { return <Column><Text>DevBC v1</Text></Column> }`
 	}
 
 	t.Setenv("MYGO_TSX_BYTECODE", bcPath)
-	app := New(Options{HotReloadInterval: 10 * 1e6})
+	app := New()
 	defer app.Close()
 
 	tt := ui.NewTester(app.ViewFunc(), 300, 200)

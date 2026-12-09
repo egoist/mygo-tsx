@@ -204,7 +204,7 @@ export function getLastEvent(): string {
 	}
 }
 
-func TestMultiModuleAndGenerateTypes(t *testing.T) {
+func TestMultiModuleImports(t *testing.T) {
 	app := New(Options{
 		Entry: "App.tsx",
 		Modules: map[string]string{
@@ -225,29 +225,11 @@ export function formatGreeting(name: string): string {
 	})
 	defer app.Close()
 
-	app.BindAs("Math", mathService{})
-	BindSignal(app, "count", ui.NewSignal(0))
-
 	msg, err := Call[string](app, "hello", "MyGo")
 	if err != nil {
 		t.Fatalf("Call(hello): %v", err)
 	}
 	if msg != "Hello, MyGo!" {
 		t.Fatalf("hello = %q, want %q", msg, "Hello, MyGo!")
-	}
-
-	dts := app.GenerateTypes()
-	for _, want := range []string{
-		`declare module "mygo/ui"`,
-		`declare module "mygo/go"`,
-		`export namespace Math`,
-		`export function add(arg0: number, arg1: number): number;`,
-		`export function slowDouble(arg0: number): Promise<number>;`,
-		`export interface testItem`,
-		`"count": number;`,
-	} {
-		if !strings.Contains(dts, want) {
-			t.Errorf("GenerateTypes missing %q\ndts tail:\n%s", want, dts[max(0, len(dts)-1200):])
-		}
 	}
 }

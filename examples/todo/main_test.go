@@ -9,7 +9,9 @@ import (
 
 func TestTSXApp(t *testing.T) {
 	app, counter, _ := newApp()
+	defer app.Close()
 	tt := ui.NewTester(app.ViewFunc(), 520, 560)
+	defer tt.Close()
 
 	if !tt.HasText("MyGo TSX") {
 		t.Fatalf("missing title; texts=%q", tt.Texts())

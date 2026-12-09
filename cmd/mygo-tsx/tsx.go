@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -42,6 +44,71 @@ func tsxDir(c *Config) string {
 		dir = "app"
 	}
 	return c.path(dir)
+}
+
+func tsxTypesPath(c *Config) string {
+	return filepath.Join(tsxDir(c), "mygo.d.ts")
+}
+
+// generateTSXTypes runs a compiled app binary with MYGO_TSX_GENERATE set so it
+// writes <outPath> (typically <tsx.dir>/mygo.d.ts) and exits without opening a
+// window. It reports whether the file's contents changed.
+func generateTSXTypes(c *Config, binary, outPath string) (bool, error) {
+	if c.TSX == nil {
+		return false, nil
+	}
+	before, _ := os.ReadFile(outPath)
+	cmd := exec.Command(binary)
+	cmd.Dir = c.root
+	o, e := con.output("app", os.Stdout), con.output("app", os.Stderr)
+	cmd.Stdout, cmd.Stderr = o, e
+	cmd.Env = append(os.Environ(), "MYGO_TSX_GENERATE="+outPath)
+	cmd.WaitDelay = waitDelay
+	err := waited(cmd.Run())
+	o.flush()
+	e.flush()
+	if err != nil {
+		return false, fmt.Errorf("generating TSX types: %w", err)
+	}
+	after, _ := os.ReadFile(outPath)
+	return !bytes.Equal(before, after), nil
+}
+
+// writeTSXTypes builds a temporary host binary (without mygo_noinspector) and
+// runs it in TSX type-generation mode to write outPath.
+func writeTSXTypes(ctx context.Context, c *Config, outPath string) error {
+	if c.TSX == nil {
+		return nil
+	}
+	if outPath == "" {
+		outPath = tsxTypesPath(c)
+	}
+	t := con.start("Generating TSX TypeScript declarations")
+	bin := tempBinary(c.executableName())
+	defer os.Remove(bin)
+	changed := false
+	err := goBuild(ctx, c, t, bin, nil, "-tags", tsxPrebuiltTag)
+	if err == nil {
+		t.set("running the app in generate mode")
+		changed, err = generateTSXTypes(c, bin, outPath)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			t.stop()
+		} else {
+			t.fail()
+		}
+		return err
+	}
+	switch {
+	case !fileExists(outPath):
+		t.done("No TSX types to write: the app does not call tsx.New()")
+	case changed:
+		t.done("Wrote " + cyan(relPathTo(c.root, outPath)))
+	default:
+		t.done(relPathTo(c.root, outPath) + " is up to date")
+	}
+	return nil
 }
 
 // tsxBuildFiles precompiles the project's TSX application (configured by `tsx`
@@ -164,7 +231,11 @@ func snapshotTSXDir(dir string) map[string]tsxFileStamp {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		ext := strings.ToLower(filepath.Ext(p))
+		lower := strings.ToLower(p)
+		if strings.HasSuffix(lower, ".d.ts") {
+			return nil
+		}
+		ext := filepath.Ext(lower)
 		if ext != ".tsx" && ext != ".ts" && ext != ".jsx" && ext != ".js" {
 			return nil
 		}

@@ -11,6 +11,14 @@ or signal path, and **no Node/Bun runtime dependency**. Apps that do not import
 
 ## Quick Start
 
+Create a new TSX project with `mygo init`:
+
+```sh
+mygo init -template tsx my-app
+cd my-app
+bun run dev   # or: go tool mygo dev
+```
+
 `mygo dev` and `mygo build` precompile `app/` into binary `.moebc` bytecode
 automatically:
 
@@ -171,12 +179,33 @@ val, err := tsx.Eval[int](app, "expr.ts", `const x: number = 21; x * 2`)
 
 ## TypeScript Definitions (`.d.ts`)
 
-Generate full IDE autocomplete & type-checking definitions—including interfaces
-for all your bound Go services, functions, and signals:
+Install `@egoist/mygo-tsx-types` as a dev dependency for JSX, `"mygo/ui"`,
+`"mygo/app"`, and base `"mygo/go"` types:
 
-```go
-_ = app.WriteTypes("app/mygo.d.ts")
+```sh
+bun add -d @egoist/mygo-tsx-types
 ```
+
+```json
+// tsconfig.json
+{
+  "compilerOptions": {
+    "jsx": "preserve",
+    "types": ["@egoist/mygo-tsx-types"]
+  }
+}
+```
+
+`mygo generate` (and `mygo dev`, automatically on Go rebuilds) generates
+`<tsx.dir>/mygo.d.ts` augmenting `"mygo/go"` with your app's own bound Go
+services, functions, and signals:
+
+```sh
+mygo generate
+```
+
+Type generation is excluded from production builds (`-tags mygo_noinspector`),
+so no type-generation code is linked into release binaries.
 
 ## Bytecode Prebuilding in Dev and Production (`.moebc`)
 
@@ -231,15 +260,12 @@ var appBytecode []byte
 app := tsx.New(tsx.Options{Bytecode: appBytecode})
 ```
 
-## Live Reload in Development
+## Hot Reload in Development
 
-Pass `Dir` and `HotReload: true` to reload modified `.tsx`/`.ts` files
-automatically while keeping errors visible in an inline native UI error view:
-
-```go
-app := tsx.New(tsx.Options{
-	Dir:       "./app",
-	Entry:     "App.tsx",
-	HotReload: true,
-})
-```
+Hot reload is enabled automatically in development:
+- With `mygo dev`, edits under `tsx.dir` recompile `.mygo/mygo_tsx.moebc` in
+  milliseconds and remount the native UI in place without restarting Go.
+- With direct `go run`, edits under `Dir` reload automatically whenever
+  `mygo.IsDev()` is true.
+- Syntax or runtime errors render in an inline native UI error view and recover
+  automatically once fixed.

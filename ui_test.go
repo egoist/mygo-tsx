@@ -318,10 +318,8 @@ export default function App() { return <Column><Text>Version 2</Text></Column> }
 		t.Fatal(err)
 	}
 	app := New(Options{
-		Dir:               dir,
-		Entry:             "App.tsx",
-		HotReload:         true,
-		HotReloadInterval: 10 * time.Millisecond,
+		Dir:   dir,
+		Entry: "App.tsx",
 	})
 	defer app.Close()
 

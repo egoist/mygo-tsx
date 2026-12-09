@@ -32,8 +32,8 @@ type Options struct {
 	Bundle *Bundle
 	// FS provides TSX/TS/JS module files (works with embed.FS and os.DirFS).
 	FS fs.FS
-	// Dir is a directory on disk containing TSX/TS/JS files. When set, files
-	// are read directly from disk (supporting HotReload in development).
+	// Dir is a directory on disk containing TSX/TS/JS files. When set in
+	// development (mygo.IsDev()), file changes hot-reload automatically.
 	Dir string
 	// Entry is the entry module path (default "App.tsx", or "main.tsx" / "index.tsx").
 	Entry string
@@ -41,10 +41,6 @@ type Options struct {
 	Source string
 	// Modules provides inline/virtual modules keyed by path (e.g. "App.tsx", "utils.ts").
 	Modules map[string]string
-	// HotReload watches Dir for file changes and remounts the view automatically.
-	HotReload bool
-	// HotReloadInterval controls filesystem watch interval (default 200ms).
-	HotReloadInterval time.Duration
 	// MemoryLimit optionally caps each moejs realm's memory in bytes.
 	MemoryLimit int64
 	// OnError is called whenever a compilation or runtime error occurs in a view.
@@ -84,9 +80,13 @@ type App struct {
 	goMod      *bytecode.Function
 	goModDirty bool
 
-	sessions map[*session]struct{}
-	primary  *session // first active UI session or lazy headless session
+	sessions  map[*session]struct{}
+	primary   *session // first active UI session or lazy headless session
+	closed    chan struct{}
+	closeOnce sync.Once
 }
+
+const hotReloadInterval = 100 * time.Millisecond
 
 // New creates a new TSX application.
 //
@@ -108,11 +108,14 @@ func New(opts ...Options) *App {
 			o.Entry = entry
 		}
 	}
-	return &App{
+	a := &App{
 		opts:     o,
 		modCache: make(map[string]cachedModule),
 		sessions: make(map[*session]struct{}),
+		closed:   make(chan struct{}),
 	}
+	a.registerTypeGen()
+	return a
 }
 
 func discoverTSXConfig() (dir, entry string) {
@@ -161,7 +164,7 @@ func (a *App) viewFunc(inWindow bool, entry ...string) func() {
 			return
 		}
 		entryPath := a.resolveEntryName(entry...)
-		if a.opts.HotReload && a.opts.Dir != "" && !a.hasPrebuilt() {
+		if mygo.IsDev() && a.opts.Dir != "" && !a.hasPrebuilt() {
 			a.mountHotReload(entryPath, inWindow)
 			return
 		}
@@ -262,10 +265,7 @@ func (a *App) mountHotReloadBytecode(bcPath, entryOverride string, inWindow bool
 	stop := make(chan struct{})
 	ui.OnCleanup(func() { close(stop) })
 
-	interval := a.opts.HotReloadInterval
-	if interval <= 0 {
-		interval = 100 * time.Millisecond
-	}
+	interval := hotReloadInterval
 	type fileStamp struct {
 		mtime int64
 		size  int64
@@ -290,6 +290,8 @@ func (a *App) mountHotReloadBytecode(bcPath, entryOverride string, inWindow bool
 		for {
 			select {
 			case <-stop:
+				return
+			case <-a.closed:
 				return
 			case <-ticker.C:
 				n1, n2 := statSig()
@@ -343,10 +345,7 @@ func (a *App) mountHotReload(entryPath string, inWindow bool) {
 	stop := make(chan struct{})
 	ui.OnCleanup(func() { close(stop) })
 
-	interval := a.opts.HotReloadInterval
-	if interval <= 0 {
-		interval = 200 * time.Millisecond
-	}
+	interval := hotReloadInterval
 	// Snapshot synchronously before spawning the watcher goroutine so edits
 	// immediately after mount are never missed.
 	initialSnap := snapshotDir(a.opts.Dir)
@@ -377,6 +376,8 @@ func (a *App) watchDir(stop <-chan struct{}, interval time.Duration, snap map[st
 		select {
 		case <-stop:
 			return
+		case <-a.closed:
+			return
 		case <-ticker.C:
 			next := snapshotDir(a.opts.Dir)
 			if !sameSnapshot(snap, next) {
@@ -393,7 +394,11 @@ func snapshotDir(dir string) map[string]dirFileStamp {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		ext := strings.ToLower(filepath.Ext(p))
+		lower := strings.ToLower(p)
+		if strings.HasSuffix(lower, ".d.ts") {
+			return nil
+		}
+		ext := filepath.Ext(lower)
 		if ext != ".tsx" && ext != ".ts" && ext != ".jsx" && ext != ".js" {
 			return nil
 		}
@@ -530,6 +535,11 @@ func (a *App) Start(entry ...string) error {
 
 // Close shuts down any sessions started on App and cancels in-flight async Go calls.
 func (a *App) Close() {
+	a.closeOnce.Do(func() {
+		if a.closed != nil {
+			close(a.closed)
+		}
+	})
 	a.mu.Lock()
 	sessions := make([]*session, 0, len(a.sessions))
 	for s := range a.sessions {
