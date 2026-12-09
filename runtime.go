@@ -3,6 +3,7 @@ package tsx
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -87,13 +88,54 @@ type App struct {
 	primary  *session // first active UI session or lazy headless session
 }
 
-// New creates a new TSX application with the given options.
-func New(opts Options) *App {
+// New creates a new TSX application.
+//
+// With no options (`tsx.New()`), it loads the bytecode prebuilt by `mygo dev`
+// or `mygo build` (configured under `"tsx"` in `mygo.json` / `mygo.config.ts`),
+// and when run directly with `go run` / `go test` it reads `"tsx"` from
+// `mygo.json` or falls back to `./app`.
+func New(opts ...Options) *App {
+	var o Options
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	if o.Dir == "" && o.FS == nil && o.Source == "" && len(o.Modules) == 0 &&
+		len(o.Bytecode) == 0 && o.Bundle == nil &&
+		len(Prebuilt()) == 0 && os.Getenv("MYGO_TSX_BYTECODE") == "" {
+		dir, entry := discoverTSXConfig()
+		o.Dir = dir
+		if o.Entry == "" {
+			o.Entry = entry
+		}
+	}
 	return &App{
-		opts:     opts,
+		opts:     o,
 		modCache: make(map[string]cachedModule),
 		sessions: make(map[*session]struct{}),
 	}
+}
+
+func discoverTSXConfig() (dir, entry string) {
+	if raw, err := os.ReadFile("mygo.json"); err == nil {
+		var cfg struct {
+			TSX *struct {
+				Dir   string `json:"dir"`
+				Entry string `json:"entry"`
+			} `json:"tsx"`
+		}
+		if json.Unmarshal(raw, &cfg) == nil && cfg.TSX != nil {
+			dir = cfg.TSX.Dir
+			entry = cfg.TSX.Entry
+			if dir == "" {
+				dir = "app"
+			}
+			return dir, entry
+		}
+	}
+	if fi, err := os.Stat("app"); err == nil && fi.IsDir() {
+		return "app", ""
+	}
+	return "", ""
 }
 
 // View returns a *ui.Content ready for mygo.WindowOptions.Content.
@@ -110,11 +152,15 @@ func (a *App) ViewFunc(entry ...string) func() {
 
 func (a *App) viewFunc(inWindow bool, entry ...string) func() {
 	return func() {
-		entryPath := a.resolveEntryName(entry...)
+		var entryOverride string
+		if len(entry) > 0 {
+			entryOverride = entry[0]
+		}
 		if bcPath := a.devBytecodePath(); bcPath != "" {
-			a.mountHotReloadBytecode(bcPath, entryPath, inWindow)
+			a.mountHotReloadBytecode(bcPath, entryOverride, inWindow)
 			return
 		}
+		entryPath := a.resolveEntryName(entry...)
 		if a.opts.HotReload && a.opts.Dir != "" && !a.hasPrebuilt() {
 			a.mountHotReload(entryPath, inWindow)
 			return
@@ -210,7 +256,7 @@ func (a *App) prebuiltBundle() (*Bundle, error) {
 	return b, err
 }
 
-func (a *App) mountHotReloadBytecode(bcPath, entryPath string, inWindow bool) {
+func (a *App) mountHotReloadBytecode(bcPath, entryOverride string, inWindow bool) {
 	rev := ui.NewSignal(0)
 	ctx := ui.Current()
 	stop := make(chan struct{})
@@ -266,7 +312,7 @@ func (a *App) mountHotReloadBytecode(bcPath, entryPath string, inWindow bool) {
 
 	ui.Dynamic(func() {
 		_ = rev.Get()
-		a.mountOnce(entryPath, inWindow)
+		a.mountOnce(a.resolveEntryName(entryOverride), inWindow)
 	})
 }
 

@@ -260,7 +260,7 @@ export default function App() { return <Column><Text>DevBC v1</Text></Column> }`
 	}
 
 	t.Setenv("MYGO_TSX_BYTECODE", bcPath)
-	app := New(Options{Dir: "/nonexistent/app", Entry: "App.tsx", HotReloadInterval: 10 * 1e6})
+	app := New(Options{HotReloadInterval: 10 * 1e6})
 	defer app.Close()
 
 	tt := ui.NewTester(app.ViewFunc(), 300, 200)
@@ -296,6 +296,34 @@ export default function App() { return <Column><Text>DevBC v2 fixed!</Text></Col
 		tt.Frame()
 		return tt.HasText("DevBC v2 fixed!")
 	})
+}
+
+func TestZeroConfigNewDiscoversMygoJSON(t *testing.T) {
+	dir := t.TempDir()
+	uiDir := filepath.Join(dir, "frontend")
+	if err := os.MkdirAll(uiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mygo.json"), []byte(`{
+		"name": "ZeroConfig",
+		"tsx": { "dir": "frontend", "entry": "Main.tsx" }
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uiDir, "Main.tsx"), []byte(`
+import { Column, Text } from "mygo/ui"
+export default function App() { return <Column><Text>Zero config works</Text></Column> }
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(dir)
+	app := New()
+	defer app.Close()
+	tt := ui.NewTester(app.ViewFunc(), 300, 200)
+	if !tt.HasText("Zero config works") {
+		t.Fatalf("expected Zero config works; texts=%q", tt.Texts())
+	}
 }
 
 func BenchmarkStartup_FromSource(b *testing.B) {

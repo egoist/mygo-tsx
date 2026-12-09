@@ -36,10 +36,7 @@ import (
 )
 
 func main() {
-	app := tsx.New(tsx.Options{
-		Dir:   "app",
-		Entry: "App.tsx",
-	})
+	app := tsx.New()
 
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
@@ -205,10 +202,7 @@ Configure `"tsx"` in `mygo.json` (or `mygo.config.ts`):
 And in `main.go`:
 
 ```go
-app := tsx.New(tsx.Options{
-	Dir:   "app",
-	Entry: "App.tsx",
-})
+app := tsx.New()
 ```
 
 - During **`mygo dev`**:
