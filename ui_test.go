@@ -1,3 +1,5 @@
+//go:build !mygo_tsx_prebuilt
+
 package tsx
 
 import (
@@ -336,4 +338,75 @@ export default function App() { return <Column><Text>Version 2</Text></Column> }
 		tt.Frame()
 		return tt.HasText("Version 2")
 	})
+}
+
+func TestUIPropGettersAndReactiveCleanliness(t *testing.T) {
+	src := `
+import { Column, Row, Checkbox, Button, TextInput, Text, For, createSignal } from "mygo/ui"
+
+function ChildCheckbox(props: { item: { id: number; title: string; done: boolean }; onClick: () => void; input: any }) {
+  return (
+    <Row>
+      <Checkbox checked={props.item.done} label={props.item.title} />
+      <Button onClick={props.onClick}>Action</Button>
+      <TextInput value={props.input} label="Forwarded Input" />
+    </Row>
+  )
+}
+
+export default function App() {
+  const [clicks, setClicks] = createSignal(0)
+  const [text, setText] = createSignal("hello")
+  const [items, setItems] = createSignal([
+    { id: 1, title: "Alpha Task", done: true },
+    { id: 2, title: "Beta Task", done: false },
+  ])
+  const inc = () => setClicks(c => c + 1)
+  const reverse = () => setItems(list => [...list].reverse())
+  return (
+    <Column>
+      <Text>Clicks: {clicks()} / Text: {text()}</Text>
+      <Button onClick={reverse}>Reverse</Button>
+      <ChildCheckbox item={{ id: 99, title: "Prop Getter Label", done: false }} onClick={inc} input={text} />
+      <For each={items()} key={it => it.id}>
+        {(it, idx) => <Checkbox checked={it.done} label={it.title} />}
+      </For>
+    </Column>
+  )
+}
+`
+	tt := ui.NewTester(ViewFuncSource(src), 500, 400)
+	for _, want := range []string{"Prop Getter Label", "Alpha Task", "Beta Task", "Clicks: 0 / Text: hello"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing %q; texts=%q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Action"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Clicks: 1 / Text: hello") {
+		t.Fatalf("forwarded props.onClick did not fire; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Forwarded Input"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("!")
+	if !tt.HasText("Clicks: 1 / Text: hello!") {
+		t.Fatalf("forwarded two-way signal props.input did not sync; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Reverse"); err != nil {
+		t.Fatal(err)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned writes: %v", w)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
 }

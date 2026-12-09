@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MoeForge/moejs"
+	"github.com/MoeForge/moejs/bytecode"
 	"github.com/MoeForge/moejs/engine"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -23,6 +23,12 @@ import (
 
 // Options configures a tsx.App.
 type Options struct {
+	// Bytecode provides precompiled .moebc binary bytecode (created by
+	// `mygo tsx build` or tsx.BuildBundle). When set, no TSX transpilation or
+	// TypeScript compilation runs at startup.
+	Bytecode []byte
+	// Bundle provides an already-decoded *Bundle (from DecodeBundle).
+	Bundle *Bundle
 	// FS provides TSX/TS/JS module files (works with embed.FS and os.DirFS).
 	FS fs.FS
 	// Dir is a directory on disk containing TSX/TS/JS files. When set, files
@@ -38,7 +44,7 @@ type Options struct {
 	HotReload bool
 	// HotReloadInterval controls filesystem watch interval (default 200ms).
 	HotReloadInterval time.Duration
-	// MemoryLimit optionally caps each moejs runtime's memory in bytes.
+	// MemoryLimit optionally caps each moejs realm's memory in bytes.
 	MemoryLimit int64
 	// OnError is called whenever a compilation or runtime error occurs in a view.
 	OnError func(err error)
@@ -49,11 +55,11 @@ type Options struct {
 
 type cachedModule struct {
 	hash [32]byte
-	mod  *moejs.Module
+	mod  *compiledMod
 }
 
 // App manages a TSX/TypeScript application, its bound Go services/functions/signals,
-// compiled module cache, and active UI or headless sessions.
+// prebuilt or dev-compiled module cache, and active UI or headless sessions.
 type App struct {
 	opts Options
 
@@ -68,10 +74,13 @@ type App struct {
 	nextEventID   int
 
 	cacheMu    sync.Mutex
+	bundle     *Bundle // decoded prebuilt bundle (from Options.Bundle, Options.Bytecode, or SetPrebuilt)
+	bundleErr  error
+	bundleInit bool
 	modCache   map[string]cachedModule
-	uiMod      *moejs.Module
-	appMod     *moejs.Module
-	goMod      *moejs.Module
+	uiMod      *bytecode.Function
+	appMod     *bytecode.Function
+	goMod      *bytecode.Function
 	goModDirty bool
 
 	sessions map[*session]struct{}
@@ -100,9 +109,13 @@ func (a *App) ViewFunc(entry ...string) func() {
 }
 
 func (a *App) viewFunc(inWindow bool, entry ...string) func() {
-	entryPath := a.resolveEntryName(entry...)
 	return func() {
-		if a.opts.HotReload && a.opts.Dir != "" {
+		entryPath := a.resolveEntryName(entry...)
+		if bcPath := a.devBytecodePath(); bcPath != "" {
+			a.mountHotReloadBytecode(bcPath, entryPath, inWindow)
+			return
+		}
+		if a.opts.HotReload && a.opts.Dir != "" && !a.hasPrebuilt() {
 			a.mountHotReload(entryPath, inWindow)
 			return
 		}
@@ -115,6 +128,12 @@ func View(fsys fs.FS, entry string) *ui.Content {
 	return New(Options{FS: fsys, Entry: entry}).View()
 }
 
+// ViewBytecode is a convenience one-liner creating a *ui.Content from prebuilt
+// .moebc binary bytecode.
+func ViewBytecode(data []byte) *ui.Content {
+	return New(Options{Bytecode: data}).View()
+}
+
 // ViewSource is a convenience one-liner creating a *ui.Content from inline TSX source.
 func ViewSource(source string) *ui.Content {
 	return New(Options{Source: source}).View()
@@ -125,12 +144,134 @@ func ViewFuncSource(source string) func() {
 	return New(Options{Source: source}).ViewFunc()
 }
 
+// devBytecodePath returns the live prebuilt .moebc path set by `mygo dev` via
+// MYGO_TSX_BYTECODE, when this App was not given explicit inline source/bytecode.
+func (a *App) devBytecodePath() string {
+	if a.opts.Bundle != nil || len(a.opts.Bytecode) > 0 || a.opts.Source != "" || a.opts.Modules != nil {
+		return ""
+	}
+	if len(Prebuilt()) > 0 {
+		return ""
+	}
+	return os.Getenv("MYGO_TSX_BYTECODE")
+}
+
+// hasPrebuilt reports whether this App should load prebuilt .moebc bytecode.
+func (a *App) hasPrebuilt() bool {
+	if a.opts.Bundle != nil || len(a.opts.Bytecode) > 0 {
+		return true
+	}
+	if a.opts.Source == "" && a.opts.Modules == nil && (len(Prebuilt()) > 0 || os.Getenv("MYGO_TSX_BYTECODE") != "") {
+		return true
+	}
+	return false
+}
+
+func (a *App) prebuiltBundle() (*Bundle, error) {
+	if !a.hasPrebuilt() {
+		return nil, nil
+	}
+	a.cacheMu.Lock()
+	if a.bundleInit {
+		b, err := a.bundle, a.bundleErr
+		a.cacheMu.Unlock()
+		return b, err
+	}
+	a.cacheMu.Unlock()
+
+	var (
+		b   *Bundle
+		err error
+	)
+	switch {
+	case a.opts.Bundle != nil:
+		b = a.opts.Bundle
+	case len(a.opts.Bytecode) > 0:
+		b, err = DecodeBundle(a.opts.Bytecode)
+	case len(Prebuilt()) > 0:
+		b, err = loadGlobalPrebuilt()
+	default:
+		if p := os.Getenv("MYGO_TSX_BYTECODE"); p != "" {
+			if errData, readErr := os.ReadFile(p + ".err"); readErr == nil && len(errData) > 0 {
+				err = errors.New(strings.TrimSpace(string(errData)))
+			} else if raw, readErr := os.ReadFile(p); readErr != nil {
+				err = readErr
+			} else {
+				b, err = DecodeBundle(raw)
+			}
+		}
+	}
+
+	a.cacheMu.Lock()
+	a.bundle = b
+	a.bundleErr = err
+	a.bundleInit = true
+	a.cacheMu.Unlock()
+	return b, err
+}
+
+func (a *App) mountHotReloadBytecode(bcPath, entryPath string, inWindow bool) {
+	rev := ui.NewSignal(0)
+	ctx := ui.Current()
+	stop := make(chan struct{})
+	ui.OnCleanup(func() { close(stop) })
+
+	interval := a.opts.HotReloadInterval
+	if interval <= 0 {
+		interval = 100 * time.Millisecond
+	}
+	go func() {
+		statSig := func() (int64, int64) {
+			var s1, s2 int64
+			if fi, err := os.Stat(bcPath); err == nil {
+				s1 = fi.ModTime().UnixNano() ^ fi.Size()
+			}
+			if fi, err := os.Stat(bcPath + ".err"); err == nil {
+				s2 = fi.ModTime().UnixNano() ^ fi.Size()
+			}
+			return s1, s2
+		}
+		last1, last2 := statSig()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				n1, n2 := statSig()
+				if n1 != last1 || n2 != last2 {
+					last1, last2 = n1, n2
+					a.cacheMu.Lock()
+					a.bundle = nil
+					a.bundleErr = nil
+					a.bundleInit = false
+					a.cacheMu.Unlock()
+					if ctx != nil {
+						ctx.Post(func() {
+							rev.Update(func(v int) int { return v + 1 })
+						})
+					}
+				}
+			}
+		}
+	}()
+
+	ui.Dynamic(func() {
+		_ = rev.Get()
+		a.mountOnce(entryPath, inWindow)
+	})
+}
+
 func (a *App) resolveEntryName(entry ...string) string {
 	if len(entry) > 0 && entry[0] != "" {
 		return cleanModPath(entry[0])
 	}
 	if a.opts.Entry != "" {
 		return cleanModPath(a.opts.Entry)
+	}
+	if b, err := a.prebuiltBundle(); err == nil && b != nil && b.Entry != "" {
+		return cleanModPath(b.Entry)
 	}
 	if a.opts.Source != "" {
 		return "App.tsx"
@@ -231,49 +372,41 @@ func (a *App) mountOnce(entryPath string, inWindow bool) {
 	}
 	ui.OnCleanup(s.close)
 
-	mod, err := a.loadAndLink(entryPath)
-	if err != nil {
+	if err := s.loadEntry(entryPath); err != nil {
+		err = formatRuntimeError(s.r, err)
 		a.reportError(err)
 		renderErrorView(err)
 		return
 	}
-	if err := s.rt.Load(mod); err != nil {
-		err = formatRuntimeError(s.rt, err)
-		a.reportError(err)
-		renderErrorView(err)
-		return
-	}
-	s.entryMod = mod
 
 	// Find root component: export default, or export function App, or export function View.
-	rootFn, ok := s.rt.Export("default")
+	rootFn, ok := s.export("default")
 	if !ok || rootFn.IsUndefined() {
-		rootFn, ok = s.rt.Export("App")
+		rootFn, ok = s.export("App")
 	}
 	if !ok || rootFn.IsUndefined() {
-		rootFn, ok = s.rt.Export("View")
+		rootFn, ok = s.export("View")
 	}
 	if !ok || rootFn.IsUndefined() {
-		// Module may have mounted elements directly at top level; that's fine.
 		return
 	}
 	if engine.IsCallable(rootFn) {
 		res, err := s.callFn(rootFn.AsObject(), engine.Undefined(), nil)
 		if err != nil {
-			err = formatRuntimeError(s.rt, err)
+			err = formatRuntimeError(s.r, err)
 			a.reportError(err)
 			renderErrorView(err)
 			return
 		}
 		if err := s.mountValue(res); err != nil {
-			err = formatRuntimeError(s.rt, err)
+			err = formatRuntimeError(s.r, err)
 			a.reportError(err)
 			renderErrorView(err)
 		}
 		return
 	}
 	if err := s.mountValue(rootFn); err != nil {
-		err = formatRuntimeError(s.rt, err)
+		err = formatRuntimeError(s.r, err)
 		a.reportError(err)
 		renderErrorView(err)
 	}
@@ -317,30 +450,25 @@ func renderErrorView(err error) {
 	})
 }
 
-func formatRuntimeError(rt *moejs.Runtime, err error) error {
-	var exc *moejs.Exception
+func formatRuntimeError(r *engine.Realm, err error) error {
+	var exc *engine.Exception
 	if errors.As(err, &exc) {
-		if stack := rt.StackTrace(exc); stack != "" {
+		if stack := r.StackTrace(exc.Value); stack != "" {
 			return fmt.Errorf("%s", stack)
 		}
+		return fmt.Errorf("%s", r.DisplayString(exc.Value))
 	}
 	return err
 }
 
 // Start initializes a headless TypeScript/TSX runtime session (without opening
-// a UI window) and loads the entry module. Useful for running TS logic from Go
-// or calling TS functions in CLI tools, servers, and tests.
+// a UI window) and loads the entry module.
 func (a *App) Start(entry ...string) error {
-	s, err := a.ensureHeadlessSession(entry...)
-	if err != nil {
-		return err
-	}
-	_ = s
-	return nil
+	_, err := a.ensureHeadlessSession(entry...)
+	return err
 }
 
-// Close shuts down any headless session started on App and cancels in-flight
-// async Go calls.
+// Close shuts down any sessions started on App and cancels in-flight async Go calls.
 func (a *App) Close() {
 	a.mu.Lock()
 	sessions := make([]*session, 0, len(a.sessions))
@@ -379,27 +507,26 @@ func (a *App) ensureHeadlessSession(entry ...string) (*session, error) {
 		return nil, err
 	}
 	entryPath := a.resolveEntryName(entry...)
+	if a.hasPrebuilt() {
+		if err := s.loadEntry(entryPath); err != nil {
+			err = formatRuntimeError(s.r, err)
+			s.close()
+			return nil, err
+		}
+		return s, nil
+	}
 	if _, readErr := a.readSource(entryPath); readErr == nil {
-		mod, err := a.loadAndLink(entryPath)
-		if err != nil {
+		if err := s.loadEntry(entryPath); err != nil {
+			err = formatRuntimeError(s.r, err)
 			s.close()
 			return nil, err
 		}
-		if err := s.rt.Load(mod); err != nil {
-			err = formatRuntimeError(s.rt, err)
-			s.close()
-			return nil, err
-		}
-		s.entryMod = mod
 	}
 	return s, nil
 }
 
 // Call invokes an exported TypeScript function (or dotted member path like
 // "math.add") and returns its result converted to a Go value.
-//
-// If the app is mounted in a UI window and Call is invoked from another
-// goroutine, Call marshals onto the UI main thread automatically.
 func (a *App) Call(exportName string, args ...any) (any, error) {
 	s, err := a.ensureSession()
 	if err != nil {
@@ -411,13 +538,13 @@ func (a *App) Call(exportName string, args ...any) (any, error) {
 		if err != nil {
 			return err
 		}
-		out, err = s.rt.ToGo(v)
+		out, err = s.r.ToGoStrict(v)
 		return err
 	})
 	return out, err
 }
 
-// Call calls an exported TypeScript function and decodes its return value
+// Call invokes an exported TypeScript function and decodes its return value
 // directly into Go type T.
 func Call[T any](a *App, exportName string, args ...any) (T, error) {
 	var zero T
@@ -431,7 +558,7 @@ func Call[T any](a *App, exportName string, args ...any) (T, error) {
 		if err != nil {
 			return err
 		}
-		out, err = jsToGoTyped[T](s.rt, v)
+		out, err = jsToGoTyped[T](s.r, v)
 		return err
 	})
 	return out, err
@@ -452,6 +579,13 @@ func CallAsync[T any](ctx context.Context, a *App, exportName string, args ...an
 	return callAsyncUI[T](ctx, s, exportName, args...)
 }
 
+func promiseResult(v engine.Value) (engine.PromiseState, engine.Value, bool) {
+	if !v.IsObject() {
+		return engine.PromisePending, engine.Undefined(), false
+	}
+	return v.AsObject().PromiseResult()
+}
+
 func callAsyncHeadless[T any](ctx context.Context, s *session, exportName string, args ...any) (T, error) {
 	var zero T
 	s.headlessMu.Lock()
@@ -467,17 +601,16 @@ func callAsyncHeadless[T any](ctx context.Context, s *session, exportName string
 func awaitHeadlessValue[T any](ctx context.Context, s *session, v engine.Value) (T, error) {
 	var zero T
 	for {
-		state, res, isProm := moejs.PromiseResult(v)
+		state, res, isProm := promiseResult(v)
 		if !isProm {
-			return jsToGoTyped[T](s.rt, v)
+			return jsToGoTyped[T](s.r, v)
 		}
 		switch state {
-		case moejs.PromiseFulfilled:
-			return jsToGoTyped[T](s.rt, res)
-		case moejs.PromiseRejected:
+		case engine.PromiseFulfilled:
+			return jsToGoTyped[T](s.r, res)
+		case engine.PromiseRejected:
 			return zero, fmt.Errorf("tsx: promise rejected: %s", valueToString(s.r, res))
 		}
-		// Still pending: drain posted async completions until settled or ctx done.
 		select {
 		case fn := <-s.postCh:
 			fn()
@@ -502,41 +635,40 @@ func callAsyncUI[T any](ctx context.Context, s *session, exportName string, args
 			ch <- result{err: err}
 			return
 		}
-		state, res, isProm := moejs.PromiseResult(v)
+		state, res, isProm := promiseResult(v)
 		if !isProm {
-			gv, err := jsToGoTyped[T](s.rt, v)
+			gv, err := jsToGoTyped[T](s.r, v)
 			ch <- result{val: gv, err: err}
 			return
 		}
 		switch state {
-		case moejs.PromiseFulfilled:
-			gv, err := jsToGoTyped[T](s.rt, res)
+		case engine.PromiseFulfilled:
+			gv, err := jsToGoTyped[T](s.r, res)
 			ch <- result{val: gv, err: err}
 			return
-		case moejs.PromiseRejected:
+		case engine.PromiseRejected:
 			ch <- result{err: fmt.Errorf("tsx: promise rejected: %s", valueToString(s.r, res))}
 			return
 		}
-		// Attach .then(onFulfill, onReject) on the pending JS promise.
 		thenVal, err := v.AsObject().GetProp(s.r, s.r.KeyFromGoString("then"))
 		if err != nil || !engine.IsCallable(thenVal) {
 			ch <- result{err: errors.New("tsx: promise missing then method")}
 			return
 		}
-		onFulfill := s.r.NewNativeFunction(s.r.InternGoString("onFulfill"), 1, func(_ *engine.Realm, _ engine.Value, a []engine.Value) (engine.Value, error) {
-			gv, err := jsToGoTyped[T](s.rt, engine.Arg(a, 0))
+		onFulfill := s.r.NewNativeFunction(s.r.InternGoString("onFulfill"), 1, func(r *engine.Realm, _ engine.Value, a []engine.Value) (engine.Value, error) {
+			gv, err := jsToGoTyped[T](r, engine.Arg(a, 0))
 			ch <- result{val: gv, err: err}
 			return engine.Undefined(), nil
 		})
-		onReject := s.r.NewNativeFunction(s.r.InternGoString("onReject"), 1, func(_ *engine.Realm, _ engine.Value, a []engine.Value) (engine.Value, error) {
-			ch <- result{err: fmt.Errorf("tsx: promise rejected: %s", valueToString(s.r, engine.Arg(a, 0)))}
+		onReject := s.r.NewNativeFunction(s.r.InternGoString("onReject"), 1, func(r *engine.Realm, _ engine.Value, a []engine.Value) (engine.Value, error) {
+			ch <- result{err: fmt.Errorf("tsx: promise rejected: %s", valueToString(r, engine.Arg(a, 0)))}
 			return engine.Undefined(), nil
 		})
-		if _, err := s.r.CallObject(thenVal.AsObject(), v, []engine.Value{
+		if _, err := s.callFn(thenVal.AsObject(), v, []engine.Value{
 			engine.ObjectValue(onFulfill),
 			engine.ObjectValue(onReject),
 		}); err != nil {
-			ch <- result{err: formatRuntimeError(s.rt, err)}
+			ch <- result{err: formatRuntimeError(s.r, err)}
 		}
 	})
 	select {
@@ -551,26 +683,25 @@ func callAsyncUI[T any](ctx context.Context, s *session, exportName string, args
 
 // Eval transpiles (if TSX) and executes a TypeScript/TSX script expression in
 // the app's runtime, returning the result as a Go value.
+// Requires a dev/full build (not available with -tags mygo_tsx_prebuilt).
 func (a *App) Eval(name, source string) (any, error) {
 	s, err := a.ensureSession()
 	if err != nil {
 		return nil, err
 	}
-	jsSrc, err := Transpile(source)
-	if err != nil {
-		return nil, err
-	}
-	script, err := moejs.CompileScriptWith(name, jsSrc, moejs.CompileOptions{TypeScript: true})
+	fn, err := compileScriptSource(name, source)
 	if err != nil {
 		return nil, err
 	}
 	var out any
 	err = s.runSync(func() error {
-		v, err := s.rt.RunScript(script)
+		s.r.HoldJobs()
+		v, err := s.r.RunScript(fn)
+		err = s.r.ReleaseJobs(err)
 		if err != nil {
-			return formatRuntimeError(s.rt, err)
+			return formatRuntimeError(s.r, err)
 		}
-		out, err = s.rt.ToGo(v)
+		out, err = s.r.ToGoStrict(v)
 		return err
 	})
 	return out, err
@@ -583,69 +714,165 @@ func Eval[T any](a *App, name, source string) (T, error) {
 	if err != nil {
 		return zero, err
 	}
-	jsSrc, err := Transpile(source)
-	if err != nil {
-		return zero, err
-	}
-	script, err := moejs.CompileScriptWith(name, jsSrc, moejs.CompileOptions{TypeScript: true})
+	fn, err := compileScriptSource(name, source)
 	if err != nil {
 		return zero, err
 	}
 	var out T
 	err = s.runSync(func() error {
-		v, err := s.rt.RunScript(script)
+		s.r.HoldJobs()
+		v, err := s.r.RunScript(fn)
+		err = s.r.ReleaseJobs(err)
 		if err != nil {
-			return formatRuntimeError(s.rt, err)
+			return formatRuntimeError(s.r, err)
 		}
-		out, err = jsToGoTyped[T](s.rt, v)
+		out, err = jsToGoTyped[T](s.r, v)
 		return err
 	})
 	return out, err
 }
 
-// --- Module reading, transpilation, compilation & linking ---
+// --- Module loading & linking (prebuilt .moebc bytecode OR dev source) ---
 
-func (a *App) loadAndLink(entryPath string) (*moejs.Module, error) {
-	entry, err := a.compileModule(entryPath)
-	if err != nil {
-		return nil, err
+func isVirtualModule(spec string) bool {
+	switch spec {
+	case "mygo/ui", "mygo/go", "mygo/app", "mygo":
+		return true
 	}
-	// Resolve cache per Link pass so diamond imports return the exact same *Module pointer.
-	resolved := map[string]*moejs.Module{entryPath: entry}
-	return moejs.Link(entry, func(referrer moejs.Referrer, spec string) (*moejs.Module, error) {
-		return a.resolveImport(referrer, spec, resolved)
-	})
+	return false
 }
 
-func (a *App) resolveImport(referrer moejs.Referrer, spec string, resolved map[string]*moejs.Module) (*moejs.Module, error) {
-	switch spec {
-	case "mygo/ui":
-		return a.virtualUIModule()
-	case "mygo/go":
-		return a.virtualGoModule()
-	case "mygo/app":
-		return a.virtualAppModule()
-	case "mygo":
-		return a.virtualUIModule()
+func (a *App) linkModuleGraph(entryPath string) (*engine.ModuleGraph, *bytecode.Function, error) {
+	if a.hasPrebuilt() {
+		return a.linkPrebuiltGraph(entryPath)
+	}
+	return a.linkSourceGraph(entryPath)
+}
+
+func (a *App) linkPrebuiltGraph(entryPath string) (*engine.ModuleGraph, *bytecode.Function, error) {
+	bun, err := a.prebuiltBundle()
+	if err != nil {
+		return nil, nil, err
+	}
+	if bun == nil {
+		return nil, nil, errors.New("tsx: prebuilt bundle is empty")
+	}
+	p := cleanModPath(entryPath)
+	entryMod := bun.Modules[p]
+	if entryMod == nil {
+		entryMod = bun.Modules[cleanModPath(bun.Entry)]
+		p = cleanModPath(bun.Entry)
+	}
+	if entryMod == nil {
+		return nil, nil, fmt.Errorf("tsx: entry module %q not found in prebuilt bytecode bundle", entryPath)
 	}
 
-	var base string
-	if m, ok := referrer.(*moejs.Module); ok && m != nil {
-		base = path.Dir(cleanModPath(m.Name()))
+	byCode := make(map[*bytecode.Function]string, len(bun.Modules))
+	for name, cm := range bun.Modules {
+		byCode[cm.Code] = name
 	}
-	target, err := a.resolveModulePath(base, spec)
+
+	resolve := func(referrer *bytecode.Function, request int) (*bytecode.Function, error) {
+		spec := referrer.Module.Links.Requests[request].Specifier
+		if vm := a.virtualModule(spec); vm != nil {
+			return vm, nil
+		}
+		base := path.Dir(byCode[referrer])
+		target, ok := resolveInBundle(bun, base, spec)
+		if !ok {
+			return nil, fmt.Errorf("tsx: module %q not found in prebuilt bytecode bundle", spec)
+		}
+		return bun.Modules[target].Code, nil
+	}
+
+	g, err := engine.LinkModules(entryMod.Code, engine.LinkOptions{
+		Resolve: resolve,
+		EarlyExports: func(code *bytecode.Function) (*bytecode.Function, error) {
+			name := byCode[code]
+			if cm := bun.Modules[name]; cm != nil && cm.Early != nil {
+				return cm.Early, nil
+			}
+			return nil, fmt.Errorf("tsx: prebuilt bundle missing EarlyExports variant for %q", name)
+		},
+		HostDefined: func(code *bytecode.Function) any { return byCode[code] },
+	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if existing, ok := resolved[target]; ok {
-		return existing, nil
+	return g, entryMod.Code, nil
+}
+
+func resolveInBundle(bun *Bundle, baseDir, spec string) (string, bool) {
+	var raw string
+	if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
+		if baseDir == "" || baseDir == "." {
+			raw = path.Clean(spec)
+		} else {
+			raw = path.Clean(path.Join(baseDir, spec))
+		}
+	} else {
+		raw = cleanModPath(spec)
 	}
-	mod, err := a.compileModule(target)
+	candidates := []string{raw}
+	if path.Ext(raw) == "" {
+		candidates = append(candidates,
+			raw+".tsx", raw+".ts", raw+".jsx", raw+".js",
+			raw+"/index.tsx", raw+"/index.ts", raw+"/index.js",
+		)
+	}
+	for _, c := range candidates {
+		if _, ok := bun.Modules[c]; ok {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+func (a *App) linkSourceGraph(entryPath string) (*engine.ModuleGraph, *bytecode.Function, error) {
+	p := cleanModPath(entryPath)
+	entryMod, err := a.compileModule(p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	resolved[target] = mod
-	return mod, nil
+	resolved := map[string]*compiledMod{p: entryMod}
+	byCode := map[*bytecode.Function]string{entryMod.Code: p}
+
+	g, err := engine.LinkModules(entryMod.Code, engine.LinkOptions{
+		Resolve: func(referrer *bytecode.Function, request int) (*bytecode.Function, error) {
+			spec := referrer.Module.Links.Requests[request].Specifier
+			if vm := a.virtualModule(spec); vm != nil {
+				return vm, nil
+			}
+			base := path.Dir(byCode[referrer])
+			target, err := a.resolveModulePath(base, spec)
+			if err != nil {
+				return nil, err
+			}
+			if existing, ok := resolved[target]; ok {
+				return existing.Code, nil
+			}
+			cm, err := a.compileModule(target)
+			if err != nil {
+				return nil, err
+			}
+			resolved[target] = cm
+			byCode[cm.Code] = target
+			return cm.Code, nil
+		},
+		EarlyExports: func(code *bytecode.Function) (*bytecode.Function, error) {
+			name := byCode[code]
+			cm := resolved[name]
+			if cm == nil {
+				return nil, fmt.Errorf("tsx: unknown module %q for early exports", name)
+			}
+			return compileEarlyExports(cm)
+		},
+		HostDefined: func(code *bytecode.Function) any { return byCode[code] },
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return g, entryMod.Code, nil
 }
 
 func (a *App) resolveModulePath(baseDir, spec string) (string, error) {
@@ -662,13 +889,8 @@ func (a *App) resolveModulePath(baseDir, spec string) (string, error) {
 	candidates := []string{raw}
 	if path.Ext(raw) == "" {
 		candidates = append(candidates,
-			raw+".tsx",
-			raw+".ts",
-			raw+".jsx",
-			raw+".js",
-			raw+"/index.tsx",
-			raw+"/index.ts",
-			raw+"/index.js",
+			raw+".tsx", raw+".ts", raw+".jsx", raw+".js",
+			raw+"/index.tsx", raw+"/index.ts", raw+"/index.js",
 		)
 	}
 	for _, c := range candidates {
@@ -707,7 +929,7 @@ func (a *App) readSource(modPath string) (string, error) {
 	return "", fmt.Errorf("tsx: file %q not found", p)
 }
 
-func (a *App) compileModule(modPath string) (*moejs.Module, error) {
+func (a *App) compileModule(modPath string) (*compiledMod, error) {
 	p := cleanModPath(modPath)
 	src, err := a.readSource(p)
 	if err != nil {
@@ -723,71 +945,43 @@ func (a *App) compileModule(modPath string) (*moejs.Module, error) {
 	a.cacheMu.Unlock()
 
 	ext := strings.ToLower(path.Ext(p))
-	compiledSrc := src
-	if ext == ".tsx" || ext == ".jsx" || ext == "" {
-		compiledSrc, err = Transpile(src)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
-		}
-	}
-
-	var mod *moejs.Module
-	if ext == ".js" || ext == ".mjs" {
-		mod, err = moejs.Compile(p, compiledSrc)
-	} else {
-		mod, err = moejs.CompileTS(p, compiledSrc)
-	}
+	cm, err := compileSourceModule(p, src, ext)
 	if err != nil {
 		return nil, err
 	}
 
 	a.cacheMu.Lock()
-	a.modCache[p] = cachedModule{hash: sum, mod: mod}
+	a.modCache[p] = cachedModule{hash: sum, mod: cm}
 	a.cacheMu.Unlock()
-	return mod, nil
+	return cm, nil
 }
 
-func (a *App) virtualUIModule() (*moejs.Module, error) {
-	a.cacheMu.Lock()
-	defer a.cacheMu.Unlock()
-	if a.uiMod != nil {
-		return a.uiMod, nil
+func (a *App) virtualModule(spec string) *bytecode.Function {
+	switch spec {
+	case "mygo/ui", "mygo":
+		a.cacheMu.Lock()
+		defer a.cacheMu.Unlock()
+		if a.uiMod == nil {
+			a.uiMod = buildGlobalExportModule("mygo/ui", "__mygo_ui", uiExportNames())
+		}
+		return a.uiMod
+	case "mygo/app":
+		a.cacheMu.Lock()
+		defer a.cacheMu.Unlock()
+		if a.appMod == nil {
+			a.appMod = buildGlobalExportModule("mygo/app", "__mygo_app", appExportNames())
+		}
+		return a.appMod
+	case "mygo/go":
+		a.cacheMu.Lock()
+		defer a.cacheMu.Unlock()
+		if a.goMod == nil || a.goModDirty {
+			a.goMod = buildGlobalExportModule("mygo/go", "__mygo_go", a.goExportNames())
+			a.goModDirty = false
+		}
+		return a.goMod
 	}
-	m, err := moejs.Compile("mygo/ui", uiModuleSource())
-	if err != nil {
-		return nil, err
-	}
-	a.uiMod = m
-	return m, nil
-}
-
-func (a *App) virtualAppModule() (*moejs.Module, error) {
-	a.cacheMu.Lock()
-	defer a.cacheMu.Unlock()
-	if a.appMod != nil {
-		return a.appMod, nil
-	}
-	m, err := moejs.Compile("mygo/app", appModuleSource())
-	if err != nil {
-		return nil, err
-	}
-	a.appMod = m
-	return m, nil
-}
-
-func (a *App) virtualGoModule() (*moejs.Module, error) {
-	a.cacheMu.Lock()
-	defer a.cacheMu.Unlock()
-	if a.goMod != nil && !a.goModDirty {
-		return a.goMod, nil
-	}
-	m, err := moejs.Compile("mygo/go", a.goModuleSource())
-	if err != nil {
-		return nil, err
-	}
-	a.goMod = m
-	a.goModDirty = false
-	return m, nil
+	return nil
 }
 
 func cleanModPath(p string) string {
@@ -796,11 +990,17 @@ func cleanModPath(p string) string {
 	return path.Clean(p)
 }
 
-// --- Session: owns one moejs.Runtime bound to a window (or headless engine) ---
+// --- Session: owns one engine.Realm bound to a window (or headless engine) ---
+
+type exportHook struct {
+	top   string
+	keys  []engine.PropertyKey
+	bound engine.ModuleBinding
+	hasB  bool
+}
 
 type session struct {
 	app      *App
-	rt       *moejs.Runtime
 	r        *engine.Realm
 	uiCtx    *ui.Context
 	headless bool
@@ -809,8 +1009,10 @@ type session struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	entryMod     *moejs.Module
-	hooks        map[string]moejs.Hook
+	graph        *engine.ModuleGraph
+	entryCode    *bytecode.Function
+	entryEnv     *engine.ModuleEnv
+	hooks        map[string]exportHook
 	keys         propKeys
 	pendingAsync sync.WaitGroup
 
@@ -820,11 +1022,11 @@ type session struct {
 	nextLisID int
 
 	// Timers & RAF tracking for clean disposal
-	timerMu    sync.Mutex
-	timers     map[int]func()
-	nextTmrID  int
-	rafs       map[int]*ui.FrameLoop
-	nextRafID  int
+	timerMu   sync.Mutex
+	timers    map[int]func()
+	nextTmrID int
+	rafs      map[int]*ui.FrameLoop
+	nextRafID int
 
 	// Synchronization for headless mode
 	headlessMu sync.Mutex
@@ -836,15 +1038,20 @@ type session struct {
 
 func (a *App) newSession(uiCtx *ui.Context, headless, inWindow bool) (*session, error) {
 	ctx, cancel := context.WithCancel(context.Background())
+	r := engine.NewRealmWith(engine.RealmOptions{
+		SharedIntrinsics: true,
+		MemoryLimit:      a.opts.MemoryLimit,
+	})
 	s := &session{
 		app:       a,
+		r:         r,
 		uiCtx:     uiCtx,
 		headless:  headless,
 		inWindow:  inWindow,
 		ctx:       ctx,
 		cancel:    cancel,
 		listeners: make(map[string]map[int]*engine.Object),
-		hooks:     make(map[string]moejs.Hook),
+		hooks:     make(map[string]exportHook),
 		timers:    make(map[int]func()),
 		rafs:      make(map[int]*ui.FrameLoop),
 	}
@@ -852,19 +1059,40 @@ func (a *App) newSession(uiCtx *ui.Context, headless, inWindow bool) (*session, 
 		s.postCh = make(chan func(), 64)
 	}
 
-	resolved := make(map[string]*moejs.Module)
-	rt := moejs.NewRuntime(moejs.Options{
-		MemoryLimit: a.opts.MemoryLimit,
-		Importer: &moejs.Importer{
-			Resolve: func(ref moejs.Referrer, spec string) (*moejs.Module, error) {
-				return a.resolveImport(ref, spec, resolved)
-			},
+	// Dynamic import() support (works for both prebuilt bytecode bundles and dev source!)
+	r.SetImportHooks(&engine.ImportHooks{
+		Load: func(_ *engine.Realm, referrer any, specifier string) (any, error) {
+			if isVirtualModule(specifier) {
+				return specifier, nil
+			}
+			base := ""
+			if refName, ok := referrer.(string); ok && refName != "" {
+				base = path.Dir(refName)
+			}
+			if a.hasPrebuilt() {
+				bun, err := a.prebuiltBundle()
+				if err != nil {
+					return nil, err
+				}
+				target, ok := resolveInBundle(bun, base, specifier)
+				if !ok {
+					return nil, fmt.Errorf("tsx: module %q not found", specifier)
+				}
+				return target, nil
+			}
+			return a.resolveModulePath(base, specifier)
+		},
+		Link: func(_ *engine.Realm, mod any) (*engine.ModuleGraph, error) {
+			spec := mod.(string)
+			if vm := a.virtualModule(spec); vm != nil {
+				return engine.LinkModules(vm, engine.LinkOptions{})
+			}
+			g, _, err := a.linkModuleGraph(spec)
+			return g, err
 		},
 	})
-	s.rt = rt
-	s.r = rt.Realm()
-	s.keys.init(s.r)
 
+	s.keys.init(r)
 	s.installCoreGlobals()
 	s.installUIModule()
 	s.installAppModule()
@@ -877,6 +1105,41 @@ func (a *App) newSession(uiCtx *ui.Context, headless, inWindow bool) (*session, 
 	}
 	a.mu.Unlock()
 	return s, nil
+}
+
+func (s *session) loadEntry(entryPath string) error {
+	g, code, err := s.app.linkModuleGraph(entryPath)
+	if err != nil {
+		return err
+	}
+	menv, prom, err := s.r.EvaluateGraph(g)
+	if err == nil && prom != nil {
+		err = s.r.ModuleEvaluationError(prom, nil)
+	}
+	if err != nil {
+		return err
+	}
+	s.graph = g
+	s.entryCode = code
+	s.entryEnv = menv
+	return nil
+}
+
+func (s *session) export(name string) (engine.Value, bool) {
+	if s.entryEnv == nil {
+		return engine.Undefined(), false
+	}
+	if v, ok := s.entryEnv.GetBindingValue(name); ok && !v.IsHole() {
+		return v, true
+	}
+	if s.graph != nil {
+		if b, ok := s.graph.Binding(name); ok {
+			if v, ok := s.r.GraphBinding(s.graph, b); ok && !v.IsHole() {
+				return v, true
+			}
+		}
+	}
+	return engine.Undefined(), false
 }
 
 func (s *session) isClosed() bool {
@@ -897,7 +1160,6 @@ func (s *session) close() {
 
 	s.cancel()
 
-	// Cancel all active timers and animation frames
 	s.timerMu.Lock()
 	for _, cancelFn := range s.timers {
 		cancelFn()
@@ -921,7 +1183,6 @@ func (s *session) close() {
 	s.app.mu.Unlock()
 }
 
-// post schedules fn to run on the session's owning thread.
 func (s *session) post(fn func()) {
 	if s.isClosed() {
 		return
@@ -944,7 +1205,6 @@ func (s *session) post(fn func()) {
 	fn()
 }
 
-// runSync executes fn on the session's owning thread and waits for completion.
 func (s *session) runSync(fn func() error) error {
 	if s.isClosed() {
 		return errors.New("tsx: session closed")
@@ -966,23 +1226,66 @@ func (s *session) runSync(fn func() error) error {
 }
 
 func (s *session) callFn(fn *engine.Object, this engine.Value, args []engine.Value) (engine.Value, error) {
-	return s.rt.CallFunction(engine.ObjectValue(fn), this, args...)
+	s.r.HoldJobs()
+	res, err := s.r.CallObject(fn, this, args)
+	err = s.r.ReleaseJobs(err)
+	return res, err
+}
+
+func (s *session) settlePromise(p *engine.Object, v engine.Value, reject bool) error {
+	s.r.HoldJobs()
+	err := s.r.SettlePromise(p, v, reject)
+	return s.r.ReleaseJobs(err)
 }
 
 func (s *session) callExport(exportName string, args ...any) (engine.Value, error) {
-	if s.entryMod == nil {
+	if s.entryEnv == nil {
 		return engine.Undefined(), errors.New("tsx: no module loaded")
 	}
-	hook, ok := s.hooks[exportName]
+	hk, ok := s.hooks[exportName]
 	if !ok {
 		parts := strings.Split(exportName, ".")
-		var err error
-		hook, err = s.entryMod.Hook(parts[0], parts[1:]...)
-		if err != nil {
-			return engine.Undefined(), err
+		hk = exportHook{top: parts[0]}
+		if s.graph != nil {
+			hk.bound, hk.hasB = s.graph.Binding(parts[0])
 		}
-		s.hooks[exportName] = hook
+		if len(parts) > 1 {
+			hk.keys = make([]engine.PropertyKey, len(parts)-1)
+			for i, p := range parts[1:] {
+				hk.keys[i] = s.r.KeyFromGoString(p)
+			}
+		}
+		s.hooks[exportName] = hk
 	}
+
+	var cur engine.Value
+	var found bool
+	if hk.hasB {
+		cur, found = s.r.GraphBinding(s.graph, hk.bound)
+	}
+	if !found {
+		cur, found = s.entryEnv.GetBindingValue(hk.top)
+	}
+	if !found || cur.IsHole() || cur.IsUndefined() {
+		return engine.Undefined(), fmt.Errorf("tsx: export %q not found", exportName)
+	}
+
+	thisVal := engine.Undefined()
+	for _, k := range hk.keys {
+		if !cur.IsObject() {
+			return engine.Undefined(), fmt.Errorf("tsx: export %q is not reachable", exportName)
+		}
+		thisVal = cur
+		var err error
+		cur, err = cur.AsObject().GetProp(s.r, k)
+		if err != nil {
+			return engine.Undefined(), formatRuntimeError(s.r, err)
+		}
+	}
+	if !engine.IsCallable(cur) {
+		return engine.Undefined(), fmt.Errorf("tsx: export %q is not a function", exportName)
+	}
+
 	var argBuf [4]engine.Value
 	var jsArgs []engine.Value
 	if len(args) <= len(argBuf) {
@@ -991,15 +1294,16 @@ func (s *session) callExport(exportName string, args ...any) (engine.Value, erro
 		jsArgs = make([]engine.Value, len(args))
 	}
 	for i, a := range args {
-		v, err := goToJS(s.rt, a)
+		v, err := goToJS(s.r, a)
 		if err != nil {
 			return engine.Undefined(), err
 		}
 		jsArgs[i] = v
 	}
-	res, err := s.rt.Call(hook, jsArgs...)
+
+	res, err := s.callFn(cur.AsObject(), thisVal, jsArgs)
 	if err != nil {
-		return engine.Undefined(), formatRuntimeError(s.rt, err)
+		return engine.Undefined(), formatRuntimeError(s.r, err)
 	}
 	return res, nil
 }
@@ -1037,14 +1341,14 @@ func (s *session) dispatchEvent(event string, payload any) {
 	}
 	s.evMu.Unlock()
 
-	val, err := goToJS(s.rt, payload)
+	val, err := goToJS(s.r, payload)
 	if err != nil {
 		s.app.reportError(err)
 		return
 	}
 	for _, fn := range fns {
 		if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{val}); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 	}
 }

@@ -37,7 +37,7 @@ func (s *session) applyStyleProp(props *engine.Object, propVal engine.Value, app
 		apply(style.Dynamic(func() style.Attr {
 			v, err := s.callFn(getter, propVal, nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return style.Attr{}
 			}
 			return s.parseStyleValue(v)
@@ -53,7 +53,7 @@ func (s *session) applyStyleProp(props *engine.Object, propVal engine.Value, app
 		apply(style.Dynamic(func() style.Attr {
 			res, err := s.callFn(fn, engine.Undefined(), nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return style.Attr{}
 			}
 			return s.parseStyleValue(res)
@@ -86,7 +86,7 @@ func (s *session) parseStyleValue(v engine.Value) style.Attr {
 				attrs = append(attrs, style.Dynamic(func() style.Attr {
 					res, err := s.callFn(fn, engine.Undefined(), nil)
 					if err != nil {
-						s.app.reportError(formatRuntimeError(s.rt, err))
+						s.app.reportError(formatRuntimeError(s.r, err))
 						return style.Attr{}
 					}
 					return s.parseStyleValue(res)
@@ -147,7 +147,7 @@ func (s *session) parseDynamicStyleProp(name string, this engine.Value, getter *
 	read := func() engine.Value {
 		v, err := s.callFn(getter, this, nil)
 		if err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 			return engine.Undefined()
 		}
 		return v

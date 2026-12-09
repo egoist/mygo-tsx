@@ -1,3 +1,5 @@
+//go:build !mygo_tsx_prebuilt
+
 package tsx
 
 import (
@@ -5,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MoeForge/moejs"
+	"github.com/MoeForge/moejs/engine"
 )
 
 func TestTranspileNoJSXPassthrough(t *testing.T) {
@@ -40,19 +42,24 @@ export function check(): boolean {
 	if strings.Contains(out, "__mount") || strings.Contains(out, "__jsx") {
 		t.Fatalf("misclassified non-JSX as JSX:\n%s", out)
 	}
-	mod, err := moejs.CompileTS("generics.tsx", out)
+	cm, err := compileSourceModule("generics.tsx", out, ".ts")
 	if err != nil {
-		t.Fatalf("moejs.CompileTS failed: %v\noutput:\n%s", err, out)
+		t.Fatalf("compileSourceModule failed: %v\noutput:\n%s", err, out)
 	}
-	rt := moejs.NewRuntime(moejs.Options{})
-	if err := rt.Load(mod); err != nil {
-		t.Fatal(err)
-	}
-	hook, err := mod.Hook("check")
+	g, err := engine.LinkModules(cm.Code, engine.LinkOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := rt.Call(hook)
+	r := engine.NewRealm()
+	menv, _, err := r.EvaluateGraph(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn, ok := menv.GetBindingValue("check")
+	if !ok {
+		t.Fatal("check export missing")
+	}
+	res, err := r.CallObject(fn.AsObject(), engine.Undefined(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,10 +89,10 @@ func TestTranspilePreservesLineNumbers(t *testing.T) {
 	if got, want := strings.Count(out, "\n"), strings.Count(src, "\n"); got != want {
 		t.Fatalf("newline count = %d, want %d\nout:\n%s", got, want, out)
 	}
-	_, err = moejs.CompileTS("lines.tsx", out)
-	var se *moejs.SyntaxError
+	_, err = compileSourceModule("lines.tsx", out, ".ts")
+	var se *SyntaxError
 	if !errors.As(err, &se) {
-		t.Fatalf("expected *moejs.SyntaxError, got %v", err)
+		t.Fatalf("expected *SyntaxError, got %v", err)
 	}
 	if se.Line != 10 {
 		t.Fatalf("SyntaxError line = %d, want 10 (err=%v)\nout:\n%s", se.Line, err, out)
@@ -130,8 +137,8 @@ const x = (
 	if !strings.Contains(out, `"Reset & Clear"`) {
 		t.Errorf("expected decoded text child, got:\n%s", out)
 	}
-	if _, err := moejs.CompileTS("props.tsx", out); err != nil {
-		t.Fatalf("CompileTS failed: %v\nout:\n%s", err, out)
+	if _, err := compileSourceModule("props.tsx", out, ".ts"); err != nil {
+		t.Fatalf("compileSourceModule failed: %v\nout:\n%s", err, out)
 	}
 }
 
@@ -158,8 +165,8 @@ export function View(props: any) {
 	if !strings.Contains(out, `__mount("column"`) || !strings.Contains(out, `__mount("text"`) {
 		t.Errorf("expected lowercase intrinsic tags as strings, got:\n%s", out)
 	}
-	if _, err := moejs.CompileTS("frag.tsx", out); err != nil {
-		t.Fatalf("CompileTS failed: %v\nout:\n%s", err, out)
+	if _, err := compileSourceModule("frag.tsx", out, ".ts"); err != nil {
+		t.Fatalf("compileSourceModule failed: %v\nout:\n%s", err, out)
 	}
 }
 

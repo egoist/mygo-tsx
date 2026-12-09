@@ -6,9 +6,22 @@ import (
 	"reflect"
 	"strconv"
 
-	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
 )
+
+// Type aliases exported for host functions needing zero-overhead access to
+// moejs engine values. Compatible directly with moejs.NativeFunc / moejs.Value.
+type (
+	Value      = engine.Value
+	Realm      = engine.Realm
+	Object     = engine.Object
+	NativeFunc = engine.NativeFunc
+)
+
+// jsString constructs a JS string Value from a Go string.
+func jsString(s string) engine.Value {
+	return engine.StringValue(engine.FromHostString(s))
+}
 
 const (
 	attrW       uint8 = 1 << 0
@@ -152,8 +165,8 @@ func valueToInt(v engine.Value) (int, bool) {
 
 // goToJS converts any Go value to a moejs Value using zero-reflection fast
 // paths for primitives, []byte (Uint8Array), engine.Value, and Handle,
-// falling back to rt.FromGo for structs, slices and maps.
-func goToJS(rt *moejs.Runtime, v any) (engine.Value, error) {
+// falling back to r.FromGo for structs, slices and maps.
+func goToJS(r *engine.Realm, v any) (engine.Value, error) {
 	if v == nil {
 		return engine.Null(), nil
 	}
@@ -187,50 +200,47 @@ func goToJS(rt *moejs.Runtime, v any) (engine.Value, error) {
 	case float64:
 		return engine.NumberValue(x), nil
 	case string:
-		return moejs.String(x), nil
+		return jsString(x), nil
 	case []byte:
-		o, err := rt.Realm().NewUint8Array(x, nil)
+		o, err := r.NewUint8Array(x, nil)
 		if err != nil {
 			return engine.Undefined(), err
 		}
 		return engine.ObjectValue(o), nil
 	case []string:
-		r := rt.Realm()
 		vals := make([]engine.Value, len(x))
 		for i, s := range x {
-			vals[i] = moejs.String(s)
+			vals[i] = jsString(s)
 		}
 		return engine.ObjectValue(r.NewArrayFromSlice(vals)), nil
 	case []int:
-		r := rt.Realm()
 		vals := make([]engine.Value, len(x))
 		for i, n := range x {
 			vals[i] = engine.Int64Value(int64(n))
 		}
 		return engine.ObjectValue(r.NewArrayFromSlice(vals)), nil
 	case []float64:
-		r := rt.Realm()
 		vals := make([]engine.Value, len(x))
 		for i, n := range x {
 			vals[i] = engine.NumberValue(n)
 		}
 		return engine.ObjectValue(r.NewArrayFromSlice(vals)), nil
 	case handleBox:
-		o := rt.Realm().NewObject()
+		o := r.NewObject()
 		o.SetInternal(x)
 		return engine.ObjectValue(o), nil
 	}
-	return rt.FromGo(v)
+	return r.FromGo(v)
 }
 
 // jsToGo converts a moejs Value into a Go reflect.Value of target type t,
 // using fast direct paths for primitives, []byte, engine.Value, and structs.
-func jsToGo(rt *moejs.Runtime, v engine.Value, t reflect.Type) (reflect.Value, error) {
+func jsToGo(r *engine.Realm, v engine.Value, t reflect.Type) (reflect.Value, error) {
 	if t == valueType {
 		return reflect.ValueOf(v), nil
 	}
 	if t == anyType {
-		out, err := rt.ToGo(v)
+		out, err := r.ToGoStrict(v)
 		if err != nil {
 			return reflect.Value{}, err
 		}
@@ -253,7 +263,7 @@ func jsToGo(rt *moejs.Runtime, v engine.Value, t reflect.Type) (reflect.Value, e
 	case reflect.Bool:
 		return reflect.ValueOf(valueToBool(v)).Convert(t), nil
 	case reflect.String:
-		return reflect.ValueOf(valueToString(rt.Realm(), v)).Convert(t), nil
+		return reflect.ValueOf(valueToString(r, v)).Convert(t), nil
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		var n int64
 		if i, ok := v.IsInt32(); ok {
@@ -313,7 +323,7 @@ func jsToGo(rt *moejs.Runtime, v engine.Value, t reflect.Type) (reflect.Value, e
 		}
 		// Fast path for []string
 		if t == stringSliceType && engine.IsArray(v) {
-			return reflect.ValueOf(jsArrayToStrings(rt.Realm(), v.AsObject())), nil
+			return reflect.ValueOf(jsArrayToStrings(r, v.AsObject())), nil
 		}
 	}
 
@@ -321,18 +331,20 @@ func jsToGo(rt *moejs.Runtime, v engine.Value, t reflect.Type) (reflect.Value, e
 		return reflect.Zero(t), nil
 	}
 	dst := reflect.New(t)
-	if err := rt.ToGoInto(v, dst.Interface()); err != nil {
-		// Fall back to JSON-semantics Unmarshal for structs with json tags
-		if err2 := rt.Unmarshal(v, dst.Interface()); err2 != nil {
-			return reflect.Value{}, err
-		}
+	if ok, err := r.Unmarshal(v, dst.Interface()); err != nil {
+		return reflect.Value{}, err
+	} else if ok {
+		return dst.Elem(), nil
 	}
-	return dst.Elem(), nil
+	if r.ToGoInto(v, dst.Interface()) {
+		return dst.Elem(), nil
+	}
+	return reflect.Value{}, fmt.Errorf("tsx: cannot convert JS %v to Go %s", v.Type(), t)
 }
 
 // jsToGoTyped converts a moejs Value directly into Go type T with zero-alloc
 // fast paths for primitive types.
-func jsToGoTyped[T any](rt *moejs.Runtime, v engine.Value) (T, error) {
+func jsToGoTyped[T any](r *engine.Realm, v engine.Value) (T, error) {
 	var zero T
 	switch dst := any(&zero).(type) {
 	case *int:
@@ -379,13 +391,13 @@ func jsToGoTyped[T any](rt *moejs.Runtime, v engine.Value) (T, error) {
 		*dst = valueToBool(v)
 		return zero, nil
 	case *string:
-		*dst = valueToString(rt.Realm(), v)
+		*dst = valueToString(r, v)
 		return zero, nil
 	case *engine.Value:
 		*dst = v
 		return zero, nil
 	}
-	rv, err := jsToGo(rt, v, reflect.TypeFor[T]())
+	rv, err := jsToGo(r, v, reflect.TypeFor[T]())
 	if err != nil {
 		return zero, err
 	}

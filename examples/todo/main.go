@@ -6,9 +6,7 @@ package main
 
 import (
 	"context"
-	"embed"
 	"fmt"
-	"io/fs"
 	"log"
 	"strings"
 	"sync"
@@ -17,9 +15,6 @@ import (
 	"github.com/egoist/mygo/tsx"
 	"github.com/egoist/mygo/ui"
 )
-
-//go:embed app
-var embeddedApp embed.FS
 
 // Todo is a task item shared between Go and TSX with zero JSON boilerplate.
 type Todo struct {
@@ -114,12 +109,12 @@ func (s *TodoService) Summary(ctx context.Context) (string, error) {
 }
 
 func newApp() (*tsx.App, *ui.Signal[int], *TodoService) {
-	sub, err := fs.Sub(embeddedApp, "app")
-	if err != nil {
-		log.Fatal(err)
-	}
+	// No //go:embed needed:
+	// - `mygo dev` prebuilds app/ -> .mygo/mygo_tsx.moebc and hot-reloads it
+	// - `mygo build` prebuilds app/ -> mygo_tsx.moebc and embeds ONLY bytecode via -overlay
+	// - `go run` / `go test` reads app/ directly from disk
 	app := tsx.New(tsx.Options{
-		FS:    sub,
+		Dir:   "app",
 		Entry: "App.tsx",
 	})
 

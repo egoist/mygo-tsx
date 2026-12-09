@@ -11,25 +11,33 @@ or signal path, and **no Node/Bun runtime dependency**. Apps that do not import
 
 ## Quick Start
 
+No `//go:embed` of `.tsx` files is needed: `mygo dev` and `mygo build` both
+precompile `app/` into binary `.moebc` bytecode automatically.
+
+```json
+// mygo.json
+{
+  "name": "Counter",
+  "tsx": {
+    "dir": "app",
+    "entry": "App.tsx"
+  }
+}
+```
+
 ```go
 package main
 
 import (
-	"embed"
-	"io/fs"
 	"log"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/tsx"
 )
 
-//go:embed app
-var appFiles embed.FS
-
 func main() {
-	sub, _ := fs.Sub(appFiles, "app")
 	app := tsx.New(tsx.Options{
-		FS:    sub,
+		Dir:   "app",
 		Entry: "App.tsx",
 	})
 
@@ -171,6 +179,63 @@ for all your bound Go services, functions, and signals:
 
 ```go
 _ = app.WriteTypes("app/mygo.d.ts")
+```
+
+## Bytecode Prebuilding in Dev and Production (`.moebc`)
+
+TSX applications are precompiled into compact, verified binary moejs bytecode
+(`.moebc`) in **both development and production**, so you never need to
+`//go:embed` raw `.tsx` source files and the running app loads bytecode
+directly with **zero runtime TSX transpilation, zero TypeScript parsing, and
+zero bytecode compilation**.
+
+### Automatic with `mygo dev` and `mygo build`
+
+Configure `"tsx"` in `mygo.json` (or `mygo.config.ts`):
+
+```json
+{
+  "name": "My TSX App",
+  "tsx": {
+    "dir": "app",
+    "entry": "App.tsx"
+  }
+}
+```
+
+And in `main.go` (no `//go:embed` required):
+
+```go
+app := tsx.New(tsx.Options{
+	Dir:   "app",
+	Entry: "App.tsx",
+})
+```
+
+- During **`mygo dev`**:
+  1. Precompiles `app/` → `.mygo/mygo_tsx.moebc` (~1–2ms) and compiles the Go app with `-tags mygo_tsx_prebuilt` (faster Go rebuilds, no TS compiler linked).
+  2. Passes `MYGO_TSX_BYTECODE=.mygo/mygo_tsx.moebc` to the app.
+  3. Watches `app/` for `.tsx`/`.ts` edits, recompiles `.moebc` in milliseconds, and hot-reloads the native UI in place **without restarting the Go binary** (showing an inline native error view on syntax errors and recovering automatically on fix).
+- During **`mygo build`**:
+  1. Precompiles the entire TSX/TypeScript module graph (including `EarlyExports` variants for cyclic imports) into `mygo_tsx.moebc` (stripping source text while preserving `file:line:col` line tables for stack traces).
+  2. Embeds ONLY the binary `.moebc` bytecode via `go build -overlay` calling `tsx.SetPrebuilt(...)` without touching your source files.
+  3. Passes `-tags mygo_tsx_prebuilt`, which dead-code-eliminates `moejs/syntax`, `moejs/compiler`, and `tsx/transpile.go` from the production binary (~1 MB smaller).
+- During direct **`go run` / `go test`**: reads `app/` directly from disk with zero setup.
+
+### Manual / `go generate` Prebuilding
+
+You can also precompile a `.moebc` bundle directly with the CLI or Go API:
+
+```sh
+mygo tsx build -dir app -entry App.tsx -o app.moebc
+go build -tags mygo_tsx_prebuilt,mygo_noinspector -ldflags "-s -w -X github.com/egoist/mygo.production=1" .
+```
+
+```go
+//go:embed app.moebc
+var appBytecode []byte
+
+app := tsx.New(tsx.Options{Bytecode: appBytecode})
 ```
 
 ## Live Reload in Development

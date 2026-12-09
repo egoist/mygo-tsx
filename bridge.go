@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"unicode"
 
-	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
 	"github.com/egoist/mygo/ui"
 )
@@ -30,7 +30,7 @@ type boundCallable struct {
 	goName   string // Go method name (for .d.ts generation)
 	async    bool   // true when first param is context.Context or explicitly async
 	hasCtx   bool
-	native   moejs.NativeFunc // optional direct fast-path NativeFunc
+	native   engine.NativeFunc // optional direct fast-path NativeFunc
 	fast     func(s *session, args []engine.Value) (engine.Value, error)
 	fn       reflect.Value
 	fnType   reflect.Type
@@ -45,9 +45,9 @@ type boundCallable struct {
 type boundSignal struct {
 	name   string
 	goType reflect.Type
-	get    func(rt *moejs.Runtime) (engine.Value, error)
-	set    func(rt *moejs.Runtime, v engine.Value) error
-	update func(rt *moejs.Runtime, fn *engine.Object) error
+	get    func(r *engine.Realm) (engine.Value, error)
+	set    func(r *engine.Realm, v engine.Value) error
+	update func(r *engine.Realm, fn *engine.Object) error
 }
 
 // Bind exposes all exported methods of each Go service to TypeScript under
@@ -160,7 +160,7 @@ func (a *App) bindFunc(name string, fn any, forceAsync bool) error {
 		return fmt.Errorf("tsx: cannot bind nil function %q", name)
 	}
 	var bc *boundCallable
-	if nf, ok := fn.(moejs.NativeFunc); ok && !forceAsync {
+	if nf, ok := fn.(engine.NativeFunc); ok && !forceAsync {
 		bc = &boundCallable{
 			name:   name,
 			goName: name,
@@ -204,7 +204,7 @@ func BindFunc0[R any](a *App, name string, fn func() R) *App {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.registerFastFuncLocked(name, reflect.TypeOf(fn), func(s *session, _ []engine.Value) (engine.Value, error) {
-		return goToJS(s.rt, fn())
+		return goToJS(s.r, fn())
 	})
 	return a
 }
@@ -218,11 +218,11 @@ func BindFunc1[A, R any](a *App, name string, fn func(A) R) *App {
 		if len(args) > 0 {
 			arg0 = args[0]
 		}
-		a0, err := jsToGoTyped[A](s.rt, arg0)
+		a0, err := jsToGoTyped[A](s.r, arg0)
 		if err != nil {
 			return engine.Undefined(), err
 		}
-		return goToJS(s.rt, fn(a0))
+		return goToJS(s.r, fn(a0))
 	})
 	return a
 }
@@ -232,15 +232,15 @@ func BindFunc2[A, B, R any](a *App, name string, fn func(A, B) R) *App {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.registerFastFuncLocked(name, reflect.TypeOf(fn), func(s *session, args []engine.Value) (engine.Value, error) {
-		a0, err := jsToGoTyped[A](s.rt, engine.Arg(args, 0))
+		a0, err := jsToGoTyped[A](s.r, engine.Arg(args, 0))
 		if err != nil {
 			return engine.Undefined(), err
 		}
-		a1, err := jsToGoTyped[B](s.rt, engine.Arg(args, 1))
+		a1, err := jsToGoTyped[B](s.r, engine.Arg(args, 1))
 		if err != nil {
 			return engine.Undefined(), err
 		}
-		return goToJS(s.rt, fn(a0, a1))
+		return goToJS(s.r, fn(a0, a1))
 	})
 	return a
 }
@@ -250,7 +250,7 @@ func BindFuncErr1[A, R any](a *App, name string, fn func(A) (R, error)) *App {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.registerFastFuncLocked(name, reflect.TypeOf(fn), func(s *session, args []engine.Value) (engine.Value, error) {
-		a0, err := jsToGoTyped[A](s.rt, engine.Arg(args, 0))
+		a0, err := jsToGoTyped[A](s.r, engine.Arg(args, 0))
 		if err != nil {
 			return engine.Undefined(), err
 		}
@@ -258,7 +258,7 @@ func BindFuncErr1[A, R any](a *App, name string, fn func(A) (R, error)) *App {
 		if err != nil {
 			return engine.Undefined(), err
 		}
-		return goToJS(s.rt, res)
+		return goToJS(s.r, res)
 	})
 	return a
 }
@@ -268,11 +268,11 @@ func BindFuncErr2[A, B, R any](a *App, name string, fn func(A, B) (R, error)) *A
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.registerFastFuncLocked(name, reflect.TypeOf(fn), func(s *session, args []engine.Value) (engine.Value, error) {
-		a0, err := jsToGoTyped[A](s.rt, engine.Arg(args, 0))
+		a0, err := jsToGoTyped[A](s.r, engine.Arg(args, 0))
 		if err != nil {
 			return engine.Undefined(), err
 		}
-		a1, err := jsToGoTyped[B](s.rt, engine.Arg(args, 1))
+		a1, err := jsToGoTyped[B](s.r, engine.Arg(args, 1))
 		if err != nil {
 			return engine.Undefined(), err
 		}
@@ -280,7 +280,7 @@ func BindFuncErr2[A, B, R any](a *App, name string, fn func(A, B) (R, error)) *A
 		if err != nil {
 			return engine.Undefined(), err
 		}
-		return goToJS(s.rt, res)
+		return goToJS(s.r, res)
 	})
 	return a
 }
@@ -332,28 +332,28 @@ func BindSignal[T comparable](a *App, name string, sig *ui.Signal[T]) *App {
 	bs := &boundSignal{
 		name:   name,
 		goType: reflect.TypeFor[T](),
-		get: func(rt *moejs.Runtime) (engine.Value, error) {
-			return goToJS(rt, sig.Get())
+		get: func(r *engine.Realm) (engine.Value, error) {
+			return goToJS(r, sig.Get())
 		},
-		set: func(rt *moejs.Runtime, v engine.Value) error {
-			gv, err := jsToGoTyped[T](rt, v)
+		set: func(r *engine.Realm, v engine.Value) error {
+			gv, err := jsToGoTyped[T](r, v)
 			if err != nil {
 				return err
 			}
 			sig.Set(gv)
 			return nil
 		},
-		update: func(rt *moejs.Runtime, fn *engine.Object) error {
+		update: func(r *engine.Realm, fn *engine.Object) error {
 			cur := ui.Untrack(sig.Get)
-			curJS, err := goToJS(rt, cur)
+			curJS, err := goToJS(r, cur)
 			if err != nil {
 				return err
 			}
-			nextJS, err := rt.Realm().CallObject(fn, engine.Undefined(), []engine.Value{curJS})
+			nextJS, err := r.CallObject(fn, engine.Undefined(), []engine.Value{curJS})
 			if err != nil {
 				return err
 			}
-			gv, err := jsToGoTyped[T](rt, nextJS)
+			gv, err := jsToGoTyped[T](r, nextJS)
 			if err != nil {
 				return err
 			}
@@ -448,7 +448,7 @@ func fastFuncDispatcher(fn any) func(s *session, args []engine.Value) (engine.Va
 		}
 	case func() string:
 		return func(_ *session, _ []engine.Value) (engine.Value, error) {
-			return moejs.String(f()), nil
+			return jsString(f()), nil
 		}
 	case func() int:
 		return func(_ *session, _ []engine.Value) (engine.Value, error) {
@@ -469,7 +469,7 @@ func fastFuncDispatcher(fn any) func(s *session, args []engine.Value) (engine.Va
 		}
 	case func(string) string:
 		return func(s *session, args []engine.Value) (engine.Value, error) {
-			return moejs.String(f(valueToString(s.r, engine.Arg(args, 0)))), nil
+			return jsString(f(valueToString(s.r, engine.Arg(args, 0)))), nil
 		}
 	case func(string) error:
 		return func(s *session, args []engine.Value) (engine.Value, error) {
@@ -481,7 +481,7 @@ func fastFuncDispatcher(fn any) func(s *session, args []engine.Value) (engine.Va
 			if err != nil {
 				return engine.Undefined(), err
 			}
-			return moejs.String(res), nil
+			return jsString(res), nil
 		}
 	case func(int) int:
 		return func(_ *session, args []engine.Value) (engine.Value, error) {
@@ -589,7 +589,7 @@ func (s *session) callAsync(_ *engine.Realm, fd *engine.FunctionData, _ engine.V
 	if err != nil {
 		return engine.Undefined(), err
 	}
-	p, resolve, reject := s.rt.NewPromise()
+	pObj := s.r.NewHostPromise()
 	s.pendingAsync.Add(1)
 	go func() {
 		defer s.pendingAsync.Done()
@@ -597,34 +597,34 @@ func (s *session) callAsync(_ *engine.Realm, fd *engine.FunctionData, _ engine.V
 		var callErr error
 		func() {
 			defer func() {
-				if r := recover(); r != nil {
-					callErr = fmt.Errorf("tsx: panic in Go %s: %v", bc.goName, r)
+				if rec := recover(); rec != nil {
+					callErr = fmt.Errorf("tsx: panic in Go %s: %v", bc.goName, rec)
 				}
 			}()
 			out = bc.fn.Call(in)
 		}()
 		s.post(func() {
 			if callErr != nil {
-				if tv, ok := s.rt.ThrownValue(callErr); ok {
-					_ = reject(tv)
+				if tv, ok := s.r.ThrownValue(callErr); ok {
+					_ = s.settlePromise(pObj, tv, true)
 				} else {
-					_ = reject(moejs.String(callErr.Error()))
+					_ = s.settlePromise(pObj, jsString(callErr.Error()), true)
 				}
 				return
 			}
 			val, err := s.convertResult(bc, out)
 			if err != nil {
-				if tv, ok := s.rt.ThrownValue(err); ok {
-					_ = reject(tv)
+				if tv, ok := s.r.ThrownValue(err); ok {
+					_ = s.settlePromise(pObj, tv, true)
 				} else {
-					_ = reject(moejs.String(err.Error()))
+					_ = s.settlePromise(pObj, jsString(err.Error()), true)
 				}
 				return
 			}
-			_ = resolve(val)
+			_ = s.settlePromise(pObj, val, false)
 		})
 	}()
-	return p, nil
+	return engine.ObjectValue(pObj), nil
 }
 
 func (s *session) convertArgs(bc *boundCallable, args []engine.Value, withCtx bool) ([]reflect.Value, error) {
@@ -642,7 +642,7 @@ func (s *session) convertArgs(bc *boundCallable, args []engine.Value, withCtx bo
 			if i < len(args) {
 				v = args[i]
 			}
-			rv, err := jsToGo(s.rt, v, pt)
+			rv, err := jsToGo(s.r, v, pt)
 			if err != nil {
 				return nil, fmt.Errorf("%s arg %d: %w", bc.name, i, err)
 			}
@@ -665,14 +665,14 @@ func (s *session) convertArgs(bc *boundCallable, args []engine.Value, withCtx bo
 		if i < len(args) {
 			v = args[i]
 		}
-		rv, err := jsToGo(s.rt, v, bc.params[i])
+		rv, err := jsToGo(s.r, v, bc.params[i])
 		if err != nil {
 			return nil, fmt.Errorf("%s arg %d: %w", bc.name, i, err)
 		}
 		in[extra+i] = rv
 	}
 	for i := 0; i < varCount; i++ {
-		rv, err := jsToGo(s.rt, args[fixed+i], elemType)
+		rv, err := jsToGo(s.r, args[fixed+i], elemType)
 		if err != nil {
 			return nil, fmt.Errorf("%s arg %d: %w", bc.name, fixed+i, err)
 		}
@@ -691,7 +691,7 @@ func (s *session) convertResult(bc *boundCallable, out []reflect.Value) (engine.
 	if bc.result == nil {
 		return engine.Undefined(), nil
 	}
-	return goToJS(s.rt, out[0].Interface())
+	return goToJS(s.r, out[0].Interface())
 }
 
 // installGoModule populates globalThis.__mygo_go with all bound services,
@@ -740,7 +740,7 @@ func (s *session) installGoModule() {
 		r.NewNativeFunction(r.InternGoString("emit"), 2, s.jsEmit),
 	), attrDefault)
 
-	_ = s.rt.SetGlobal("__mygo_go", engine.ObjectValue(goObj))
+	r.Global.DefineOwnDataFast(r, r.KeyFromGoString("__mygo_go"), engine.ObjectValue(goObj), attrHidden)
 }
 
 func (s *session) jsUseGoSignal(r *engine.Realm, _ engine.Value, args []engine.Value) (engine.Value, error) {
@@ -751,16 +751,16 @@ func (s *session) jsUseGoSignal(r *engine.Realm, _ engine.Value, args []engine.V
 	if bs == nil {
 		return engine.Undefined(), fmt.Errorf("tsx: Go signal %q is not bound (call tsx.BindSignal)", name)
 	}
-	getter := r.NewNativeDataFunction(r.InternGoString(name), 0, func(_ *engine.Realm, fd *engine.FunctionData, _ engine.Value, _ []engine.Value) (engine.Value, error) {
-		return fd.Data().(*boundSignal).get(s.rt)
+	getter := r.NewNativeDataFunction(r.InternGoString(name), 0, func(r *engine.Realm, fd *engine.FunctionData, _ engine.Value, _ []engine.Value) (engine.Value, error) {
+		return fd.Data().(*boundSignal).get(r)
 	}, bs)
-	setter := r.NewNativeDataFunction(r.InternGoString("set_"+name), 1, func(_ *engine.Realm, fd *engine.FunctionData, _ engine.Value, args []engine.Value) (engine.Value, error) {
+	setter := r.NewNativeDataFunction(r.InternGoString("set_"+name), 1, func(r *engine.Realm, fd *engine.FunctionData, _ engine.Value, args []engine.Value) (engine.Value, error) {
 		b := fd.Data().(*boundSignal)
 		arg := engine.Arg(args, 0)
 		if engine.IsCallable(arg) {
-			return engine.Undefined(), b.update(s.rt, arg.AsObject())
+			return engine.Undefined(), b.update(r, arg.AsObject())
 		}
-		return engine.Undefined(), b.set(s.rt, arg)
+		return engine.Undefined(), b.set(r, arg)
 	}, bs)
 	tuple := r.NewArray(engine.ObjectValue(getter), engine.ObjectValue(setter))
 	return engine.ObjectValue(tuple), nil
@@ -788,7 +788,7 @@ func (s *session) jsEmit(r *engine.Realm, _ engine.Value, args []engine.Value) (
 	event := valueToString(r, engine.Arg(args, 0))
 	var payload any
 	if len(args) > 1 && !args[1].IsUndefined() {
-		v, err := s.rt.ToGo(args[1])
+		v, err := s.r.ToGoStrict(args[1])
 		if err != nil {
 			return engine.Undefined(), err
 		}
@@ -798,13 +798,12 @@ func (s *session) jsEmit(r *engine.Realm, _ engine.Value, args []engine.Value) (
 	return engine.Undefined(), nil
 }
 
-// goModuleSource builds the tiny virtual ES module source for "mygo/go"
-// exporting every bound service, function, and helper as live ES bindings.
-func (a *App) goModuleSource() string {
+// goExportNames lists every export name exposed by the virtual "mygo/go" module.
+func (a *App) goExportNames() []string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 
-	var names []string
+	names := make([]string, 0, 3+len(a.serviceOrder)+len(a.funcOrder))
 	names = append(names, "useSignal", "onEvent", "emit")
 	seen := map[string]bool{"useSignal": true, "onEvent": true, "emit": true}
 	for _, n := range a.serviceOrder {
@@ -819,11 +818,32 @@ func (a *App) goModuleSource() string {
 			names = append(names, n)
 		}
 	}
-	var b strings.Builder
-	b.WriteString("const __g = globalThis.__mygo_go;\n")
-	b.WriteString("export const { ")
-	b.WriteString(strings.Join(names, ", "))
-	b.WriteString(" } = __g;\n")
-	b.WriteString("export default __g;\n")
-	return b.String()
+	return names
+}
+
+// camelCase turns an exported Go identifier into idiomatic JS camelCase,
+// matching internal/tsgen (e.g. "AddTodo" -> "addTodo", "HTTPGet" -> "httpGet",
+// "ID" -> "id").
+func camelCase(s string) string {
+	if s == "" {
+		return s
+	}
+	runes := []rune(s)
+	if !unicode.IsUpper(runes[0]) {
+		return s
+	}
+	i := 0
+	for i < len(runes) && unicode.IsUpper(runes[i]) {
+		i++
+	}
+	if i == len(runes) {
+		return strings.ToLower(s)
+	}
+	if i > 1 {
+		i--
+	}
+	for j := 0; j < i; j++ {
+		runes[j] = unicode.ToLower(runes[j])
+	}
+	return string(runes)
 }

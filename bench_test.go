@@ -1,9 +1,10 @@
+//go:build !mygo_tsx_prebuilt
+
 package tsx
 
 import (
 	"testing"
 
-	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -78,7 +79,7 @@ export function run(n: number): number {
 `,
 	})
 	defer app.Close()
-	app.Func("add", moejs.NativeFunc(func(_ *engine.Realm, _ engine.Value, args []engine.Value) (engine.Value, error) {
+	app.Func("add", NativeFunc(func(_ *engine.Realm, _ engine.Value, args []engine.Value) (engine.Value, error) {
 		a, _ := valueToInt(engine.Arg(args, 0))
 		c, _ := valueToInt(engine.Arg(args, 1))
 		return engine.Int64Value(int64(a + c)), nil

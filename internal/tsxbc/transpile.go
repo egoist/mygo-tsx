@@ -1,3 +1,5 @@
+//go:build !mygo_tsx_prebuilt
+
 // Package tsx lets MyGo applications be written in TSX/TypeScript and run on
 // moejs (pure Go, zero cgo) directly against MyGo's retained native UI engine.
 //
@@ -5,13 +7,12 @@
 // no virtual DOM and no JSON serialization on the UI path. Signals, memos,
 // effects, styles, layout, hit-testing, animations and GPU painting run on
 // MyGo's native Go engine.
-package tsx
+package tsxbc
 
 import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -1635,31 +1636,4 @@ func keywordAllowsExpr(w string) bool {
 		return true
 	}
 	return false
-}
-
-// camelCase turns an exported Go identifier into idiomatic JS camelCase,
-// matching internal/tsgen (e.g. "AddTodo" -> "addTodo", "HTTPGet" -> "httpGet",
-// "ID" -> "id").
-func camelCase(s string) string {
-	if s == "" {
-		return s
-	}
-	runes := []rune(s)
-	if !unicode.IsUpper(runes[0]) {
-		return s
-	}
-	i := 0
-	for i < len(runes) && unicode.IsUpper(runes[i]) {
-		i++
-	}
-	if i == len(runes) {
-		return strings.ToLower(s)
-	}
-	if i > 1 {
-		i--
-	}
-	for j := 0; j < i; j++ {
-		runes[j] = unicode.ToLower(runes[j])
-	}
-	return string(runes)
 }

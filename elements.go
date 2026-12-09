@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
+	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -301,8 +301,8 @@ func (k *propKeys) init(r *engine.Realm) {
 	k.index = r.KeyFromGoString("index")
 }
 
-func uiModuleSource() string {
-	var names []string
+func uiExportNames() []string {
+	names := make([]string, 0, len(uiComponentExports)+16)
 	for _, c := range uiComponentExports {
 		names = append(names, c.name)
 	}
@@ -313,20 +313,13 @@ func uiModuleSource() string {
 		"toast", "toastAction", "openURL", "clipboard",
 		"useTheme", "setTheme", "announce",
 	)
-	var b strings.Builder
-	b.WriteString("const __u = globalThis.__mygo_ui;\n")
-	b.WriteString("export const { ")
-	b.WriteString(strings.Join(names, ", "))
-	b.WriteString(" } = __u;\n")
-	b.WriteString("export default __u;\n")
-	return b.String()
+	return names
 }
 
-func appModuleSource() string {
-	return `const __a = globalThis.__mygo_app;
-export const { onShortcut, toast, toastAction, openURL, clipboard, useTheme, setTheme, announce } = __a;
-export default __a;
-`
+func appExportNames() []string {
+	return []string{
+		"onShortcut", "toast", "toastAction", "openURL", "clipboard", "useTheme", "setTheme", "announce",
+	}
 }
 
 func (s *session) installUIModule() {
@@ -364,7 +357,7 @@ func (s *session) installUIModule() {
 	clip := s.makeClipboardObj()
 	obj.DefineOwnDataFast(r, r.KeyFromGoString("clipboard"), engine.ObjectValue(clip), attrDefault)
 
-	_ = s.rt.SetGlobal("__mygo_ui", engine.ObjectValue(obj))
+	r.Global.DefineOwnDataFast(r, r.KeyFromGoString("__mygo_ui"), engine.ObjectValue(obj), attrHidden)
 }
 
 func (s *session) installAppModule() {
@@ -384,7 +377,7 @@ func (s *session) installAppModule() {
 	def("announce", 1, s.jsAnnounce)
 	obj.DefineOwnDataFast(r, r.KeyFromGoString("clipboard"), engine.ObjectValue(s.makeClipboardObj()), attrDefault)
 
-	_ = s.rt.SetGlobal("__mygo_app", engine.ObjectValue(obj))
+	r.Global.DefineOwnDataFast(r, r.KeyFromGoString("__mygo_app"), engine.ObjectValue(obj), attrHidden)
 }
 
 func (s *session) makeClipboardObj() *engine.Object {
@@ -393,9 +386,9 @@ func (s *session) makeClipboardObj() *engine.Object {
 	clip.DefineOwnDataFast(r, r.KeyFromGoString("read"), engine.ObjectValue(
 		r.NewNativeFunction(r.InternGoString("read"), 0, func(_ *engine.Realm, _ engine.Value, _ []engine.Value) (engine.Value, error) {
 			if c := s.uiCtx; c != nil {
-				return moejs.String(c.Clipboard().Text()), nil
+				return jsString(c.Clipboard().Text()), nil
 			}
-			return moejs.String(""), nil
+			return jsString(""), nil
 		}),
 	), attrDefault)
 	clip.DefineOwnDataFast(r, r.KeyFromGoString("write"), engine.ObjectValue(
@@ -765,7 +758,7 @@ func (s *session) makeStringElement(childrenVal engine.Value, makeStatic func(st
 			return makeDyn(func() string { return valueToString(s.r, sig.sig.Get()) })
 		} else if bs != nil {
 			return makeDyn(func() string {
-				v, err := bs.get(s.rt)
+				v, err := bs.get(s.r)
 				if err != nil {
 					return ""
 				}
@@ -779,7 +772,7 @@ func (s *session) makeStringElement(childrenVal engine.Value, makeStatic func(st
 			return makeDyn(func() string {
 				v, err := s.callFn(o, engine.Undefined(), nil)
 				if err != nil {
-					s.app.reportError(formatRuntimeError(s.rt, err))
+					s.app.reportError(formatRuntimeError(s.r, err))
 					return ""
 				}
 				return valueToString(s.r, v)
@@ -888,15 +881,15 @@ func (s *session) mountTextInput(search bool, props *engine.Object, propsVal eng
 		}
 		if fn := s.getCallbackProp(props, s.keys.onSubmit); fn != nil {
 			ti.OnSubmit(func() {
-				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{moejs.String(ui.Untrack(sig.Get))}); err != nil {
-					s.app.reportError(formatRuntimeError(s.rt, err))
+				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{jsString(ui.Untrack(sig.Get))}); err != nil {
+					s.app.reportError(formatRuntimeError(s.r, err))
 				}
 			})
 		}
 		if fn := s.getCallbackProp(props, s.keys.onChange); fn != nil {
 			ti.OnChange(func() {
-				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{moejs.String(ui.Untrack(sig.Get))}); err != nil {
-					s.app.reportError(formatRuntimeError(s.rt, err))
+				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{jsString(ui.Untrack(sig.Get))}); err != nil {
+					s.app.reportError(formatRuntimeError(s.r, err))
 				}
 			})
 		}
@@ -928,8 +921,8 @@ func (s *session) mountEditableText(props *engine.Object, propsVal engine.Value)
 	if props != nil {
 		if fn := s.getCallbackProp(props, s.keys.onChange); fn != nil {
 			el.OnChange(func() {
-				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{moejs.String(ui.Untrack(sig.Get))}); err != nil {
-					s.app.reportError(formatRuntimeError(s.rt, err))
+				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{jsString(ui.Untrack(sig.Get))}); err != nil {
+					s.app.reportError(formatRuntimeError(s.r, err))
 				}
 			})
 		}
@@ -940,8 +933,8 @@ func (s *session) mountEditableText(props *engine.Object, propsVal engine.Value)
 
 func (s *session) mountBoolWidget(kind elemKind, props *engine.Object, propsVal, childrenVal engine.Value) (engine.Value, error) {
 	label := s.getStaticString(props, s.keys.label)
-	if label == "" && childrenVal.IsString() {
-		label = valueToString(s.r, childrenVal)
+	if label == "" {
+		label = s.readStaticChildText(childrenVal)
 	}
 	key := s.keys.checked
 	if kind != elemCheckbox {
@@ -965,7 +958,7 @@ func (s *session) mountBoolWidget(kind elemKind, props *engine.Object, propsVal,
 		if fn := s.getCallbackProp(props, s.keys.onChange); fn != nil {
 			el.OnChange(func() {
 				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{engine.Bool(ui.Untrack(sig.Get))}); err != nil {
-					s.app.reportError(formatRuntimeError(s.rt, err))
+					s.app.reportError(formatRuntimeError(s.r, err))
 				}
 			})
 		}
@@ -976,8 +969,8 @@ func (s *session) mountBoolWidget(kind elemKind, props *engine.Object, propsVal,
 
 func (s *session) mountRadio(props *engine.Object, propsVal, childrenVal engine.Value) (engine.Value, error) {
 	label := s.getStaticString(props, s.keys.label)
-	if label == "" && childrenVal.IsString() {
-		label = valueToString(s.r, childrenVal)
+	if label == "" {
+		label = s.readStaticChildText(childrenVal)
 	}
 	val := s.getStaticString(props, s.keys.value)
 	selSig := s.bindStringSignalProp(props, propsVal, s.keys.selected, "")
@@ -1036,7 +1029,7 @@ func (s *session) mountRating(props *engine.Object, propsVal engine.Value) (engi
 		if fn := s.getCallbackProp(props, s.keys.onChange); fn != nil {
 			el.OnChange(func() {
 				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{engine.Int64Value(int64(ui.Untrack(sig.Get)))}); err != nil {
-					s.app.reportError(formatRuntimeError(s.rt, err))
+					s.app.reportError(formatRuntimeError(s.r, err))
 				}
 			})
 		}
@@ -1074,8 +1067,8 @@ func (s *session) mountSelect(props *engine.Object, propsVal engine.Value) (engi
 	if props != nil {
 		if fn := s.getCallbackProp(props, s.keys.onChange); fn != nil {
 			el.OnChange(func() {
-				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{moejs.String(ui.Untrack(sig.Get))}); err != nil {
-					s.app.reportError(formatRuntimeError(s.rt, err))
+				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{jsString(ui.Untrack(sig.Get))}); err != nil {
+					s.app.reportError(formatRuntimeError(s.r, err))
 				}
 			})
 		}
@@ -1093,15 +1086,9 @@ func (s *session) mountChoice(tabs bool, props *engine.Object, propsVal engine.V
 	var labels []string
 	if props != nil {
 		for _, lk := range []engine.PropertyKey{s.keys.labels, s.keys.options} {
-			if desc, ok := props.GetOwnProperty(lk); ok {
-				v := desc.Value
-				if desc.IsAccessorDescriptor() && desc.GetterObject() != nil {
-					v, _ = s.callFn(desc.GetterObject(), propsVal, nil)
-				}
-				if engine.IsArray(v) {
-					labels = jsArrayToStrings(s.r, v.AsObject())
-					break
-				}
+			if v, ok := s.readPropUntracked(props, lk); ok && engine.IsArray(v) {
+				labels = jsArrayToStrings(s.r, v.AsObject())
+				break
 			}
 		}
 	}
@@ -1118,7 +1105,7 @@ func (s *session) mountChoice(tabs bool, props *engine.Object, propsVal engine.V
 		if fn := s.getCallbackProp(props, s.keys.onChange); fn != nil {
 			ch.OnChange(func() {
 				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{engine.Int64Value(int64(ui.Untrack(sig.Get)))}); err != nil {
-					s.app.reportError(formatRuntimeError(s.rt, err))
+					s.app.reportError(formatRuntimeError(s.r, err))
 				}
 			})
 		}
@@ -1157,7 +1144,7 @@ func (s *session) mountShow(props *engine.Object, propsVal, childrenVal engine.V
 				fallbackFn = func() {
 					v, err := s.callFn(getter, propsVal, nil)
 					if err != nil {
-						s.app.reportError(formatRuntimeError(s.rt, err))
+						s.app.reportError(formatRuntimeError(s.r, err))
 						return
 					}
 					_ = s.mountValue(v)
@@ -1169,7 +1156,7 @@ func (s *session) mountShow(props *engine.Object, propsVal, childrenVal engine.V
 	}
 	thenFn := func() {
 		if err := s.mountChildrenCallback(childrenVal); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 	}
 	condFn := func() bool {
@@ -1183,7 +1170,7 @@ func (s *session) mountShow(props *engine.Object, propsVal, childrenVal engine.V
 		if desc.IsAccessorDescriptor() && desc.GetterObject() != nil {
 			v, err := s.callFn(desc.GetterObject(), propsVal, nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return false
 			}
 			return valueToBool(v)
@@ -1191,7 +1178,7 @@ func (s *session) mountShow(props *engine.Object, propsVal, childrenVal engine.V
 		if engine.IsCallable(desc.Value) {
 			v, err := s.callFn(desc.Value.AsObject(), engine.Undefined(), nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return false
 			}
 			return valueToBool(v)
@@ -1249,18 +1236,30 @@ func (s *session) mountFor(props *engine.Object, propsVal, childrenVal engine.Va
 	itemsFn := s.readForItems(props, propsVal, keyFn)
 
 	// Keep per-key index signals so reordering updates only index() without remounting rows.
+	// Use reactive.NewWatch so signal updates happen in apply (untracked, non-owned) rather
+	// than inside ui.For's compute function.
+	var latestItems []forItem
+	itemsVer := ui.NewSignal(0)
 	idxSigs := make(map[forKey]*ui.Signal[int])
 	latestIdx := make(map[forKey]int)
 
-	ui.For(func() []forItem {
-		items := itemsFn()
+	w := reactive.NewWatch(itemsFn, func(items, _ []forItem) {
+		latestItems = items
 		for i, it := range items {
 			latestIdx[it.key] = i
-			if sig, ok := idxSigs[it.key]; ok {
+			if sig, ok := idxSigs[it.key]; ok && ui.Untrack(sig.Get) != i {
 				sig.Set(i)
 			}
 		}
-		return items
+		itemsVer.Set(ui.Untrack(itemsVer.Get) + 1)
+	}, nil)
+	if w.Static() {
+		w.Dispose()
+	}
+
+	ui.For(func() []forItem {
+		_ = itemsVer.Get()
+		return latestItems
 	}, func(it forItem) forKey { return it.key }, func(it forItem) {
 		k := it.key
 		idxSig := ui.NewSignal(latestIdx[k])
@@ -1272,11 +1271,11 @@ func (s *session) mountFor(props *engine.Object, propsVal, childrenVal engine.Va
 		})
 		res, err := s.callFn(renderFn, engine.Undefined(), []engine.Value{it.val, engine.ObjectValue(idxGetter)})
 		if err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 			return
 		}
 		if err := s.mountValue(res); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 	})
 	return nil
@@ -1305,11 +1304,11 @@ func (s *session) mountList(props *engine.Object, propsVal, childrenVal engine.V
 
 		res, err := s.callFn(renderFn, engine.Undefined(), []engine.Value{it.val, engine.ObjectValue(rowObj)})
 		if err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 			return
 		}
 		if err := s.mountValue(res); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 	})
 
@@ -1326,7 +1325,7 @@ func (s *session) mountList(props *engine.Object, propsVal, childrenVal engine.V
 		if fn := s.getCallbackProp(props, s.keys.onActivate); fn != nil {
 			listEl.OnActivate(func(it forItem) {
 				if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{it.val}); err != nil {
-					s.app.reportError(formatRuntimeError(s.rt, err))
+					s.app.reportError(formatRuntimeError(s.r, err))
 				}
 			})
 		}
@@ -1349,14 +1348,14 @@ func (s *session) readForItems(props *engine.Object, propsVal engine.Value, keyF
 			var err error
 			v, err = s.callFn(desc.GetterObject(), propsVal, nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return nil
 			}
 		} else if engine.IsCallable(desc.Value) {
 			var err error
 			v, err = s.callFn(desc.Value.AsObject(), engine.Undefined(), nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return nil
 			}
 		} else {
@@ -1393,7 +1392,7 @@ func (s *session) mountElementChildren(el ui.Element, childrenVal engine.Value) 
 	}
 	el.Children(func() {
 		if err := s.mountChildrenCallback(childrenVal); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 	})
 }
@@ -1483,42 +1482,42 @@ func (s *session) applyCommonProps(el ui.Element, props *engine.Object, propsVal
 	if fn := s.getCallbackProp(props, s.keys.onClick); fn != nil {
 		el.OnClick(func() {
 			if _, err := s.callFn(fn, engine.Undefined(), nil); err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 			}
 		})
 	}
 	if fn := s.getCallbackProp(props, s.keys.onHover); fn != nil {
 		el.OnHover(func(in bool) {
 			if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{engine.Bool(in)}); err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 			}
 		})
 	}
 	if fn := s.getCallbackProp(props, s.keys.onPress); fn != nil {
 		el.OnPress(func(down bool) {
 			if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{engine.Bool(down)}); err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 			}
 		})
 	}
 	if fn := s.getCallbackProp(props, s.keys.onFocus); fn != nil {
 		el.OnFocus(func(focused bool) {
 			if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{engine.Bool(focused)}); err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 			}
 		})
 	}
 	if fn := s.getCallbackProp(props, s.keys.onFocusLeave); fn != nil {
 		el.OnFocusLeave(func() {
 			if _, err := s.callFn(fn, engine.Undefined(), nil); err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 			}
 		})
 	}
 	if fn := s.getCallbackProp(props, s.keys.onPointerMove); fn != nil {
 		el.OnPointerMove(func(x, y float32) {
 			if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{engine.NumberValue(float64(x)), engine.NumberValue(float64(y))}); err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 			}
 		})
 	}
@@ -1531,7 +1530,7 @@ func (s *session) applyCommonProps(el ui.Element, props *engine.Object, propsVal
 			o.DefineOwnDataFast(s.r, s.r.KeyFromGoString("clicks"), engine.Int64Value(int64(ev.Clicks)), attrDefault)
 			o.DefineOwnDataFast(s.r, s.r.KeyFromGoString("kind"), engine.Int64Value(int64(ev.Kind)), attrDefault)
 			if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{engine.ObjectValue(o)}); err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 			}
 		})
 	}
@@ -1539,7 +1538,7 @@ func (s *session) applyCommonProps(el ui.Element, props *engine.Object, propsVal
 		el.OnKey(func(ev ui.KeyEvent) bool {
 			res, err := s.callFn(fn, engine.Undefined(), []engine.Value{s.makeKeyEventObj(ev)})
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return false
 			}
 			return valueToBool(res)
@@ -1549,7 +1548,7 @@ func (s *session) applyCommonProps(el ui.Element, props *engine.Object, propsVal
 		el.OnKeyUp(func(ev ui.KeyEvent) bool {
 			res, err := s.callFn(fn, engine.Undefined(), []engine.Value{s.makeKeyEventObj(ev)})
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return false
 			}
 			return valueToBool(res)
@@ -1564,7 +1563,7 @@ func (s *session) applyCommonProps(el ui.Element, props *engine.Object, propsVal
 			o.DefineOwnDataFast(s.r, s.r.KeyFromGoString("dy"), engine.NumberValue(float64(ev.DY)), attrDefault)
 			res, err := s.callFn(fn, engine.Undefined(), []engine.Value{engine.ObjectValue(o)})
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return false
 			}
 			return valueToBool(res)
@@ -1574,7 +1573,7 @@ func (s *session) applyCommonProps(el ui.Element, props *engine.Object, propsVal
 	// Ref callback: ref={(el) => ...}
 	if fn := s.getCallbackProp(props, s.keys.ref); fn != nil {
 		if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{s.wrapElement(el)}); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 	}
 }
@@ -1617,15 +1616,23 @@ func (s *session) wireFloatOnChange(el ui.Element, props *engine.Object, sig *ui
 	if fn := s.getCallbackProp(props, s.keys.onChange); fn != nil {
 		el.OnChange(func() {
 			if _, err := s.callFn(fn, engine.Undefined(), []engine.Value{engine.NumberValue(ui.Untrack(sig.Get))}); err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 			}
 		})
 	}
 }
 
-// --- Two-way & controlled signal binding helpers (zero untracked reads!) ---
+// --- Two-way & controlled signal binding helpers (zero untracked reads, zero owned writes!) ---
 
-func (s *session) bindStringSignalProp(props *engine.Object, propsVal engine.Value, key engine.PropertyKey, def string) *ui.Signal[string] {
+func bindSignalProp[T comparable](
+	s *session,
+	props *engine.Object,
+	propsVal engine.Value,
+	key engine.PropertyKey,
+	def T,
+	decode func(engine.Value) (T, bool),
+	encode func(T) engine.Value,
+) *ui.Signal[T] {
 	if props == nil {
 		return ui.NewSignal(def)
 	}
@@ -1633,389 +1640,288 @@ func (s *session) bindStringSignalProp(props *engine.Object, propsVal engine.Val
 	if !ok {
 		return ui.NewSignal(def)
 	}
-	// Case 1: Two-way JS or Go signal passed directly (e.g. value={query} or value={querySig})
 	if !desc.IsAccessorDescriptor() {
 		if jSig, gSig := extractJSSignal(desc.Value); jSig != nil {
-			initVal := ui.Untrack(func() string { return valueToString(s.r, jSig.sig.Get()) })
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() { goSig.Set(valueToString(s.r, jSig.sig.Get())) })
-			ui.Effect(func() {
-				cur := goSig.Get()
-				if valueToString(s.r, ui.Untrack(jSig.sig.Get)) != cur {
-					jSig.sig.Set(moejs.String(cur))
-				}
-			})
-			return goSig
+			return bindTwoWayJSSignal(jSig, def, decode, encode)
 		} else if gSig != nil {
-			initVal := ui.Untrack(func() string {
-				v, _ := gSig.get(s.rt)
-				return valueToString(s.r, v)
-			})
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() {
-				v, _ := gSig.get(s.rt)
-				goSig.Set(valueToString(s.r, v))
-			})
-			ui.Effect(func() {
-				cur := goSig.Get()
-				prevV := ui.Untrack(func() engine.Value { v, _ := gSig.get(s.rt); return v })
-				if valueToString(s.r, prevV) != cur {
-					_ = gSig.set(s.rt, moejs.String(cur))
-				}
-			})
-			return goSig
+			return bindTwoWayGoSignal(s, gSig, def, decode, encode)
 		}
 		if engine.IsCallable(desc.Value) {
-			fn := desc.Value.AsObject()
-			initVal := ui.Untrack(func() string {
-				v, _ := s.callFn(fn, engine.Undefined(), nil)
-				return valueToString(s.r, v)
-			})
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() {
-				v, err := s.callFn(fn, engine.Undefined(), nil)
-				if err == nil {
-					goSig.Set(valueToString(s.r, v))
-				}
-			})
-			return goSig
+			return bindGetterSignalProp(s, desc.Value.AsObject(), engine.Undefined(), def, decode)
 		}
-		return ui.NewSignal(valueToString(s.r, desc.Value))
+		if v, ok := decode(desc.Value); ok {
+			return ui.NewSignal(v)
+		}
+		return ui.NewSignal(def)
 	}
-	// Case 2: Reactive getter (e.g. value={text()} with onChange={setText})
 	getter := desc.GetterObject()
 	if getter == nil {
 		return ui.NewSignal(def)
 	}
-	initVal := ui.Untrack(func() string {
-		v, _ := s.callFn(getter, propsVal, nil)
-		return valueToString(s.r, v)
+	// If a JSX getter returns a two-way signal handle (e.g. value={props.value}),
+	// bind it two-way instead of one-way.
+	var peek engine.Value
+	var peekErr error
+	ui.Untrack(func() struct{} {
+		peek, peekErr = s.callFn(getter, propsVal, nil)
+		return struct{}{}
+	})
+	if peekErr == nil {
+		if jSig, gSig := extractJSSignal(peek); jSig != nil {
+			return bindTwoWayJSSignal(jSig, def, decode, encode)
+		} else if gSig != nil {
+			return bindTwoWayGoSignal(s, gSig, def, decode, encode)
+		}
+	}
+	return bindGetterSignalProp(s, getter, propsVal, def, decode)
+}
+
+func bindTwoWayJSSignal[T comparable](
+	jSig *jsSignal,
+	def T,
+	decode func(engine.Value) (T, bool),
+	encode func(T) engine.Value,
+) *ui.Signal[T] {
+	type res struct {
+		v  T
+		ok bool
+	}
+	initVal := ui.Untrack(func() T {
+		if v, ok := decode(jSig.sig.Get()); ok {
+			return v
+		}
+		return def
 	})
 	goSig := ui.NewSignal(initVal)
-	ui.Effect(func() {
-		v, err := s.callFn(getter, propsVal, nil)
-		if err == nil {
-			goSig.Set(valueToString(s.r, v))
-		}
-	})
+	reactive.NewWatch(
+		func() res {
+			v, ok := decode(jSig.sig.Get())
+			return res{v, ok}
+		},
+		func(cur, _ res) {
+			if cur.ok && ui.Untrack(goSig.Get) != cur.v {
+				goSig.Set(cur.v)
+			}
+		},
+		func(a, b res) bool { return a == b },
+	)
+	reactive.NewWatch(
+		goSig.Get,
+		func(cur, _ T) {
+			if prev, ok := decode(ui.Untrack(jSig.sig.Get)); !ok || prev != cur {
+				jSig.sig.Set(encode(cur))
+			}
+		},
+		func(a, b T) bool { return a == b },
+	)
 	return goSig
+}
+
+func bindTwoWayGoSignal[T comparable](
+	s *session,
+	gSig *boundSignal,
+	def T,
+	decode func(engine.Value) (T, bool),
+	encode func(T) engine.Value,
+) *ui.Signal[T] {
+	type res struct {
+		v  T
+		ok bool
+	}
+	initVal := ui.Untrack(func() T {
+		v, err := gSig.get(s.r)
+		if err == nil {
+			if val, ok := decode(v); ok {
+				return val
+			}
+		}
+		return def
+	})
+	goSig := ui.NewSignal(initVal)
+	reactive.NewWatch(
+		func() res {
+			v, err := gSig.get(s.r)
+			if err != nil {
+				return res{}
+			}
+			val, ok := decode(v)
+			return res{val, ok}
+		},
+		func(cur, _ res) {
+			if cur.ok && ui.Untrack(goSig.Get) != cur.v {
+				goSig.Set(cur.v)
+			}
+		},
+		func(a, b res) bool { return a == b },
+	)
+	reactive.NewWatch(
+		goSig.Get,
+		func(cur, _ T) {
+			prevV := ui.Untrack(func() engine.Value { v, _ := gSig.get(s.r); return v })
+			if prev, ok := decode(prevV); !ok || prev != cur {
+				_ = gSig.set(s.r, encode(cur))
+			}
+		},
+		func(a, b T) bool { return a == b },
+	)
+	return goSig
+}
+
+func bindGetterSignalProp[T comparable](
+	s *session,
+	fn *engine.Object,
+	thisVal engine.Value,
+	def T,
+	decode func(engine.Value) (T, bool),
+) *ui.Signal[T] {
+	type res struct {
+		v  T
+		ok bool
+	}
+	goSig := ui.NewSignal(def)
+	w := reactive.NewWatch(
+		func() res {
+			v, err := s.callFn(fn, thisVal, nil)
+			if err != nil {
+				return res{}
+			}
+			val, ok := decode(v)
+			return res{val, ok}
+		},
+		func(cur, _ res) {
+			if cur.ok && ui.Untrack(goSig.Get) != cur.v {
+				goSig.Set(cur.v)
+			}
+		},
+		func(a, b res) bool { return a == b },
+	)
+	if w.Static() {
+		w.Dispose()
+	}
+	return goSig
+}
+
+func (s *session) bindStringSignalProp(props *engine.Object, propsVal engine.Value, key engine.PropertyKey, def string) *ui.Signal[string] {
+	return bindSignalProp(s, props, propsVal, key, def,
+		func(v engine.Value) (string, bool) { return valueToString(s.r, v), true },
+		jsString,
+	)
 }
 
 func (s *session) bindBoolSignalProp(props *engine.Object, propsVal engine.Value, key engine.PropertyKey, def bool) *ui.Signal[bool] {
-	if props == nil {
-		return ui.NewSignal(def)
-	}
-	desc, ok := props.GetOwnProperty(key)
-	if !ok {
-		return ui.NewSignal(def)
-	}
-	if !desc.IsAccessorDescriptor() {
-		if jSig, gSig := extractJSSignal(desc.Value); jSig != nil {
-			initVal := ui.Untrack(func() bool { return valueToBool(jSig.sig.Get()) })
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() { goSig.Set(valueToBool(jSig.sig.Get())) })
-			ui.Effect(func() {
-				cur := goSig.Get()
-				if valueToBool(ui.Untrack(jSig.sig.Get)) != cur {
-					jSig.sig.Set(engine.Bool(cur))
-				}
-			})
-			return goSig
-		} else if gSig != nil {
-			initVal := ui.Untrack(func() bool {
-				v, _ := gSig.get(s.rt)
-				return valueToBool(v)
-			})
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() {
-				v, _ := gSig.get(s.rt)
-				goSig.Set(valueToBool(v))
-			})
-			ui.Effect(func() {
-				cur := goSig.Get()
-				prevV := ui.Untrack(func() engine.Value { v, _ := gSig.get(s.rt); return v })
-				if valueToBool(prevV) != cur {
-					_ = gSig.set(s.rt, engine.Bool(cur))
-				}
-			})
-			return goSig
-		}
-		if engine.IsCallable(desc.Value) {
-			fn := desc.Value.AsObject()
-			initVal := ui.Untrack(func() bool {
-				v, _ := s.callFn(fn, engine.Undefined(), nil)
-				return valueToBool(v)
-			})
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() {
-				v, err := s.callFn(fn, engine.Undefined(), nil)
-				if err == nil {
-					goSig.Set(valueToBool(v))
-				}
-			})
-			return goSig
-		}
-		return ui.NewSignal(valueToBool(desc.Value))
-	}
-	getter := desc.GetterObject()
-	if getter == nil {
-		return ui.NewSignal(def)
-	}
-	initVal := ui.Untrack(func() bool {
-		v, _ := s.callFn(getter, propsVal, nil)
-		return valueToBool(v)
-	})
-	goSig := ui.NewSignal(initVal)
-	ui.Effect(func() {
-		v, err := s.callFn(getter, propsVal, nil)
-		if err == nil {
-			goSig.Set(valueToBool(v))
-		}
-	})
-	return goSig
+	return bindSignalProp(s, props, propsVal, key, def,
+		func(v engine.Value) (bool, bool) { return valueToBool(v), true },
+		engine.Bool,
+	)
 }
 
 func (s *session) bindFloatSignalProp(props *engine.Object, propsVal engine.Value, key engine.PropertyKey, def float64) *ui.Signal[float64] {
-	if props == nil {
-		return ui.NewSignal(def)
-	}
-	desc, ok := props.GetOwnProperty(key)
-	if !ok {
-		return ui.NewSignal(def)
-	}
-	if !desc.IsAccessorDescriptor() {
-		if jSig, gSig := extractJSSignal(desc.Value); jSig != nil {
-			initVal := ui.Untrack(func() float64 { f, _ := valueToFloat64(jSig.sig.Get()); return f })
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() {
-				if f, ok := valueToFloat64(jSig.sig.Get()); ok {
-					goSig.Set(f)
-				}
-			})
-			ui.Effect(func() {
-				cur := goSig.Get()
-				if prev, _ := valueToFloat64(ui.Untrack(jSig.sig.Get)); prev != cur {
-					jSig.sig.Set(engine.NumberValue(cur))
-				}
-			})
-			return goSig
-		} else if gSig != nil {
-			initVal := ui.Untrack(func() float64 {
-				v, _ := gSig.get(s.rt)
-				f, _ := valueToFloat64(v)
-				return f
-			})
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() {
-				v, _ := gSig.get(s.rt)
-				if f, ok := valueToFloat64(v); ok {
-					goSig.Set(f)
-				}
-			})
-			ui.Effect(func() {
-				cur := goSig.Get()
-				prevV := ui.Untrack(func() engine.Value { v, _ := gSig.get(s.rt); return v })
-				if prev, _ := valueToFloat64(prevV); prev != cur {
-					_ = gSig.set(s.rt, engine.NumberValue(cur))
-				}
-			})
-			return goSig
-		}
-		if engine.IsCallable(desc.Value) {
-			fn := desc.Value.AsObject()
-			initVal := ui.Untrack(func() float64 {
-				v, _ := s.callFn(fn, engine.Undefined(), nil)
-				f, _ := valueToFloat64(v)
-				return f
-			})
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() {
-				v, err := s.callFn(fn, engine.Undefined(), nil)
-				if err == nil {
-					if f, ok := valueToFloat64(v); ok {
-						goSig.Set(f)
-					}
-				}
-			})
-			return goSig
-		}
-		if f, ok := valueToFloat64(desc.Value); ok {
-			return ui.NewSignal(f)
-		}
-		return ui.NewSignal(def)
-	}
-	getter := desc.GetterObject()
-	if getter == nil {
-		return ui.NewSignal(def)
-	}
-	initVal := ui.Untrack(func() float64 {
-		v, _ := s.callFn(getter, propsVal, nil)
-		f, _ := valueToFloat64(v)
-		return f
-	})
-	goSig := ui.NewSignal(initVal)
-	ui.Effect(func() {
-		v, err := s.callFn(getter, propsVal, nil)
-		if err == nil {
-			if f, ok := valueToFloat64(v); ok {
-				goSig.Set(f)
-			}
-		}
-	})
-	return goSig
+	return bindSignalProp(s, props, propsVal, key, def,
+		valueToFloat64,
+		engine.NumberValue,
+	)
 }
 
 func (s *session) bindIntSignalProp(props *engine.Object, propsVal engine.Value, key engine.PropertyKey, def int) *ui.Signal[int] {
-	if props == nil {
-		return ui.NewSignal(def)
-	}
-	desc, ok := props.GetOwnProperty(key)
-	if !ok {
-		return ui.NewSignal(def)
-	}
-	if !desc.IsAccessorDescriptor() {
-		if jSig, gSig := extractJSSignal(desc.Value); jSig != nil {
-			initVal := ui.Untrack(func() int { n, _ := valueToInt(jSig.sig.Get()); return n })
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() {
-				if n, ok := valueToInt(jSig.sig.Get()); ok {
-					goSig.Set(n)
-				}
-			})
-			ui.Effect(func() {
-				cur := goSig.Get()
-				if prev, _ := valueToInt(ui.Untrack(jSig.sig.Get)); prev != cur {
-					jSig.sig.Set(engine.Int64Value(int64(cur)))
-				}
-			})
-			return goSig
-		} else if gSig != nil {
-			initVal := ui.Untrack(func() int {
-				v, _ := gSig.get(s.rt)
-				n, _ := valueToInt(v)
-				return n
-			})
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() {
-				v, _ := gSig.get(s.rt)
-				if n, ok := valueToInt(v); ok {
-					goSig.Set(n)
-				}
-			})
-			ui.Effect(func() {
-				cur := goSig.Get()
-				prevV := ui.Untrack(func() engine.Value { v, _ := gSig.get(s.rt); return v })
-				if prev, _ := valueToInt(prevV); prev != cur {
-					_ = gSig.set(s.rt, engine.Int64Value(int64(cur)))
-				}
-			})
-			return goSig
-		}
-		if engine.IsCallable(desc.Value) {
-			fn := desc.Value.AsObject()
-			initVal := ui.Untrack(func() int {
-				v, _ := s.callFn(fn, engine.Undefined(), nil)
-				n, _ := valueToInt(v)
-				return n
-			})
-			goSig := ui.NewSignal(initVal)
-			ui.Effect(func() {
-				v, err := s.callFn(fn, engine.Undefined(), nil)
-				if err == nil {
-					if n, ok := valueToInt(v); ok {
-						goSig.Set(n)
-					}
-				}
-			})
-			return goSig
-		}
-		if n, ok := valueToInt(desc.Value); ok {
-			return ui.NewSignal(n)
-		}
-		return ui.NewSignal(def)
-	}
-	getter := desc.GetterObject()
-	if getter == nil {
-		return ui.NewSignal(def)
-	}
-	initVal := ui.Untrack(func() int {
-		v, _ := s.callFn(getter, propsVal, nil)
-		n, _ := valueToInt(v)
-		return n
-	})
-	goSig := ui.NewSignal(initVal)
-	ui.Effect(func() {
-		v, err := s.callFn(getter, propsVal, nil)
-		if err == nil {
-			if n, ok := valueToInt(v); ok {
-				goSig.Set(n)
-			}
-		}
-	})
-	return goSig
+	return bindSignalProp(s, props, propsVal, key, def,
+		valueToInt,
+		func(n int) engine.Value { return engine.Int64Value(int64(n)) },
+	)
 }
 
 // --- Prop extraction helpers ---
 
-func (s *session) getCallbackProp(props *engine.Object, key engine.PropertyKey) *engine.Object {
+// readPropUntracked reads an own property from props, evaluating a JSX getter
+// inside ui.Untrack if it is an accessor descriptor.
+func (s *session) readPropUntracked(props *engine.Object, key engine.PropertyKey) (engine.Value, bool) {
 	if props == nil {
-		return nil
+		return engine.Undefined(), false
 	}
 	desc, ok := props.GetOwnProperty(key)
-	if !ok || desc.IsAccessorDescriptor() {
+	if !ok {
+		return engine.Undefined(), false
+	}
+	if desc.IsAccessorDescriptor() {
+		getter := desc.GetterObject()
+		if getter == nil {
+			return engine.Undefined(), false
+		}
+		var out engine.Value
+		var callErr error
+		ui.Untrack(func() struct{} {
+			out, callErr = s.callFn(getter, engine.ObjectValue(props), nil)
+			return struct{}{}
+		})
+		if callErr != nil {
+			s.app.reportError(formatRuntimeError(s.r, callErr))
+			return engine.Undefined(), false
+		}
+		return out, true
+	}
+	return desc.Value, true
+}
+
+func (s *session) readStaticChildText(childrenVal engine.Value) string {
+	if childrenVal.IsUndefined() || childrenVal.IsNull() {
+		return ""
+	}
+	if engine.IsCallable(childrenVal) {
+		var out engine.Value
+		var callErr error
+		ui.Untrack(func() struct{} {
+			out, callErr = s.callFn(childrenVal.AsObject(), engine.Undefined(), nil)
+			return struct{}{}
+		})
+		if callErr != nil {
+			s.app.reportError(formatRuntimeError(s.r, callErr))
+			return ""
+		}
+		if out.IsNullish() {
+			return ""
+		}
+		return valueToString(s.r, out)
+	}
+	return valueToString(s.r, childrenVal)
+}
+
+func (s *session) getCallbackProp(props *engine.Object, key engine.PropertyKey) *engine.Object {
+	v, ok := s.readPropUntracked(props, key)
+	if !ok || !engine.IsCallable(v) {
 		return nil
 	}
-	if engine.IsCallable(desc.Value) {
-		return desc.Value.AsObject()
-	}
-	return nil
+	return v.AsObject()
 }
 
 func (s *session) getStaticString(props *engine.Object, key engine.PropertyKey) string {
-	if props == nil {
+	v, ok := s.readPropUntracked(props, key)
+	if !ok || v.IsNullish() {
 		return ""
 	}
-	desc, ok := props.GetOwnProperty(key)
-	if !ok || desc.IsAccessorDescriptor() || desc.Value.IsNullish() {
-		return ""
-	}
-	return valueToString(s.r, desc.Value)
+	return valueToString(s.r, v)
 }
 
 func (s *session) getStaticBool(props *engine.Object, key engine.PropertyKey) (bool, bool) {
-	if props == nil {
+	v, ok := s.readPropUntracked(props, key)
+	if !ok || v.IsUndefined() || engine.IsCallable(v) {
 		return false, false
 	}
-	desc, ok := props.GetOwnProperty(key)
-	if !ok || desc.IsAccessorDescriptor() || desc.Value.IsUndefined() {
-		return false, false
-	}
-	if engine.IsCallable(desc.Value) {
-		return false, false
-	}
-	return valueToBool(desc.Value), true
+	return valueToBool(v), true
 }
 
 func (s *session) getStaticFloat(props *engine.Object, key engine.PropertyKey) (float64, bool) {
-	if props == nil {
+	v, ok := s.readPropUntracked(props, key)
+	if !ok || v.IsUndefined() {
 		return 0, false
 	}
-	desc, ok := props.GetOwnProperty(key)
-	if !ok || desc.IsAccessorDescriptor() || desc.Value.IsUndefined() {
-		return 0, false
-	}
-	return valueToFloat64(desc.Value)
+	return valueToFloat64(v)
 }
 
 func (s *session) getStaticInt(props *engine.Object, key engine.PropertyKey) (int, bool) {
-	if props == nil {
+	v, ok := s.readPropUntracked(props, key)
+	if !ok || v.IsUndefined() {
 		return 0, false
 	}
-	desc, ok := props.GetOwnProperty(key)
-	if !ok || desc.IsAccessorDescriptor() || desc.Value.IsUndefined() {
-		return 0, false
-	}
-	return valueToInt(desc.Value)
+	return valueToInt(v)
 }
 
 func (s *session) getDynamicBool(props *engine.Object, propsVal engine.Value, key engine.PropertyKey) (func() bool, bool) {
@@ -2031,7 +1937,7 @@ func (s *session) getDynamicBool(props *engine.Object, propsVal engine.Value, ke
 		return func() bool {
 			v, err := s.callFn(getter, propsVal, nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return false
 			}
 			return valueToBool(v)
@@ -2042,7 +1948,7 @@ func (s *session) getDynamicBool(props *engine.Object, propsVal engine.Value, ke
 		return func() bool {
 			v, err := s.callFn(fn, engine.Undefined(), nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return false
 			}
 			return valueToBool(v)
@@ -2064,7 +1970,7 @@ func (s *session) getDynamicString(props *engine.Object, propsVal engine.Value, 
 		return func() string {
 			v, err := s.callFn(getter, propsVal, nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return ""
 			}
 			return valueToString(s.r, v)
@@ -2075,7 +1981,7 @@ func (s *session) getDynamicString(props *engine.Object, propsVal engine.Value, 
 		return func() string {
 			v, err := s.callFn(fn, engine.Undefined(), nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return ""
 			}
 			return valueToString(s.r, v)
@@ -2097,7 +2003,7 @@ func (s *session) getDynamicFloat(props *engine.Object, propsVal engine.Value, k
 		return func() float64 {
 			v, err := s.callFn(getter, propsVal, nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return 0
 			}
 			f, _ := valueToFloat64(v)
@@ -2109,7 +2015,7 @@ func (s *session) getDynamicFloat(props *engine.Object, propsVal engine.Value, k
 		return func() float64 {
 			v, err := s.callFn(fn, engine.Undefined(), nil)
 			if err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 				return 0
 			}
 			f, _ := valueToFloat64(v)
@@ -2134,7 +2040,7 @@ func (s *session) jsOnShortcut(r *engine.Realm, _ engine.Value, args []engine.Va
 	fnObj := fnVal.AsObject()
 	ui.Shortcut(mods, key, func() {
 		if _, err := s.callFn(fnObj, engine.Undefined(), nil); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 	})
 	return engine.Undefined(), nil
@@ -2157,7 +2063,7 @@ func (s *session) jsToastAction(r *engine.Realm, _ engine.Value, args []engine.V
 			cbObj := cb.AsObject()
 			fn = func() {
 				if _, err := s.callFn(cbObj, engine.Undefined(), nil); err != nil {
-					s.app.reportError(formatRuntimeError(s.rt, err))
+					s.app.reportError(formatRuntimeError(s.r, err))
 				}
 			}
 		}
@@ -2176,12 +2082,12 @@ func (s *session) jsOpenURL(r *engine.Realm, _ engine.Value, args []engine.Value
 func (s *session) jsUseTheme(r *engine.Realm, _ engine.Value, _ []engine.Value) (engine.Value, error) {
 	c := s.uiCtx
 	if c == nil {
-		return moejs.String("light"), nil
+		return jsString("light"), nil
 	}
 	if c.Theme().Dark {
-		return moejs.String("dark"), nil
+		return jsString("dark"), nil
 	}
-	return moejs.String("light"), nil
+	return jsString("light"), nil
 }
 
 func (s *session) jsSetTheme(r *engine.Realm, _ engine.Value, args []engine.Value) (engine.Value, error) {
@@ -2209,7 +2115,7 @@ func (s *session) jsAnnounce(r *engine.Realm, _ engine.Value, args []engine.Valu
 func (s *session) makeKeyEventObj(ev ui.KeyEvent) engine.Value {
 	r := s.r
 	o := r.NewObjectCap(6)
-	o.DefineOwnDataFast(r, r.KeyFromGoString("key"), moejs.String(keyToName(ev.Key)), attrDefault)
+	o.DefineOwnDataFast(r, r.KeyFromGoString("key"), jsString(keyToName(ev.Key)), attrDefault)
 	o.DefineOwnDataFast(r, r.KeyFromGoString("repeat"), engine.Bool(ev.Repeat), attrDefault)
 	o.DefineOwnDataFast(r, r.KeyFromGoString("shift"), engine.Bool(ev.Mods&ui.Shift != 0), attrDefault)
 	o.DefineOwnDataFast(r, r.KeyFromGoString("ctrl"), engine.Bool(ev.Mods&ui.Ctrl != 0), attrDefault)

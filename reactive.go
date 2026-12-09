@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
 	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/ui"
@@ -123,7 +122,7 @@ func (s *session) jsCreateMemo(r *engine.Realm, _ engine.Value, args []engine.Va
 	memo := ui.NewMemoFunc(func() engine.Value {
 		v, err := s.callFn(fnObj, engine.Undefined(), nil)
 		if err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 			return engine.Undefined()
 		}
 		return v
@@ -145,7 +144,7 @@ func (s *session) jsCreateEffect(_ *engine.Realm, _ engine.Value, args []engine.
 	fnObj := fnVal.AsObject()
 	ui.Effect(func() {
 		if _, err := s.callFn(fnObj, engine.Undefined(), nil); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 	})
 	return engine.Undefined(), nil
@@ -188,7 +187,7 @@ func (s *session) jsOnCleanup(_ *engine.Realm, _ engine.Value, args []engine.Val
 	fnObj := fnVal.AsObject()
 	ui.OnCleanup(func() {
 		if _, err := s.callFn(fnObj, engine.Undefined(), nil); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 	})
 	return engine.Undefined(), nil
@@ -213,10 +212,10 @@ func (s *session) jsJSX(r *engine.Realm, _ engine.Value, args []engine.Value) (e
 
 func (s *session) jsConcat(r *engine.Realm, _ engine.Value, args []engine.Value) (engine.Value, error) {
 	if len(args) == 0 {
-		return moejs.String(""), nil
+		return jsString(""), nil
 	}
 	if len(args) == 1 {
-		return moejs.String(valueToString(r, args[0])), nil
+		return jsString(valueToString(r, args[0])), nil
 	}
 	var b strings.Builder
 	for _, a := range args {
@@ -225,7 +224,7 @@ func (s *session) jsConcat(r *engine.Realm, _ engine.Value, args []engine.Value)
 		}
 		b.WriteString(valueToString(r, a))
 	}
-	return moejs.String(b.String()), nil
+	return jsString(b.String()), nil
 }
 
 func (s *session) jsTextNode(r *engine.Realm, _ engine.Value, args []engine.Value) (engine.Value, error) {
@@ -246,11 +245,11 @@ func (s *session) jsDyn(_ *engine.Realm, _ engine.Value, args []engine.Value) (e
 	ui.Dynamic(func() {
 		v, err := s.callFn(fnObj, engine.Undefined(), nil)
 		if err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 			return
 		}
 		if err := s.mountValue(v); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 	})
 	return engine.Undefined(), nil
@@ -374,7 +373,7 @@ func (s *session) jsSetTimeout(_ *engine.Realm, _ engine.Value, args []engine.Va
 			return
 		}
 		if _, err := s.callFn(fnObj, engine.Undefined(), callArgs); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 	}
 
@@ -422,7 +421,7 @@ func (s *session) jsSetInterval(_ *engine.Realm, _ engine.Value, args []engine.V
 			}
 			s.timerMu.Unlock()
 			if _, err := s.callFn(fnObj, engine.Undefined(), callArgs); err != nil {
-				s.app.reportError(formatRuntimeError(s.rt, err))
+				s.app.reportError(formatRuntimeError(s.r, err))
 			}
 			s.timerMu.Lock()
 			if !stopped && !s.isClosed() {
@@ -488,7 +487,7 @@ func (s *session) jsRequestAnimationFrame(_ *engine.Realm, _ engine.Value, args 
 		}
 		ts := float64(f.Now.UnixNano()) / 1e6
 		if _, err := s.callFn(fnObj, engine.Undefined(), []engine.Value{engine.NumberValue(ts)}); err != nil {
-			s.app.reportError(formatRuntimeError(s.rt, err))
+			s.app.reportError(formatRuntimeError(s.r, err))
 		}
 		return false // single frame, like browser requestAnimationFrame
 	})

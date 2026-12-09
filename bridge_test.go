@@ -1,3 +1,5 @@
+//go:build !mygo_tsx_prebuilt
+
 package tsx
 
 import (
@@ -7,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
 	"github.com/egoist/mygo/internal/wait"
 	"github.com/egoist/mygo/ui"
@@ -114,7 +115,7 @@ export function getLastEvent(): string {
 
 	app.Bind(mathService{})
 	BindFunc2(app, "fastMul", func(a, b int) int { return a * b })
-	app.Func("rawAdd", moejs.NativeFunc(func(_ *engine.Realm, _ engine.Value, args []engine.Value) (engine.Value, error) {
+	app.Func("rawAdd", NativeFunc(func(_ *engine.Realm, _ engine.Value, args []engine.Value) (engine.Value, error) {
 		a, _ := valueToInt(engine.Arg(args, 0))
 		b, _ := valueToInt(engine.Arg(args, 1))
 		return engine.Int64Value(int64(a + b)), nil

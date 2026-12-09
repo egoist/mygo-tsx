@@ -17,6 +17,12 @@ func TestTSXApp(t *testing.T) {
 	if !tt.HasText("1 left") {
 		t.Fatalf("expected 1 left initially; texts=%q", tt.Texts())
 	}
+	if !tt.HasText("Write native UI in TSX") {
+		t.Fatalf("missing initial todo checkbox label; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Call Go at near-native speed") {
+		t.Fatalf("missing second todo checkbox label; texts=%q", tt.Texts())
+	}
 
 	// Click Increment button in TSX -> mutates shared Go signal
 	if err := tt.Click("Increment"); err != nil {
@@ -53,6 +59,17 @@ func TestTSXApp(t *testing.T) {
 	if !tt.HasText("2 left") {
 		t.Fatalf("expected 2 left after adding task; texts=%q", tt.Texts())
 	}
+	if !tt.HasText("Ship fast TSX") {
+		t.Fatalf("missing added todo checkbox label; texts=%q", tt.Texts())
+	}
+
+	// Toggle the newly added task via its checkbox label
+	if err := tt.Click("Ship fast TSX"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("1 left") {
+		t.Fatalf("expected 1 left after toggling task; texts=%q", tt.Texts())
+	}
 
 	// Call exported TypeScript function directly from Go
 	summary, err := tsx.Call[string](app, "formatSummary", 3, 4)
@@ -65,5 +82,14 @@ func TestTSXApp(t *testing.T) {
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("unexpected untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected signal writes during compute/effect: %v", w)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("unexpected store writes: %v", sw)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("unexpected static effects: %v", se)
 	}
 }
