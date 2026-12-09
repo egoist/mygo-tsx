@@ -9,6 +9,42 @@ There is **no webview**, **no virtual DOM**, **no JSON serialization** on the UI
 or signal path, and **no Node/Bun runtime dependency**. Apps that do not import
 `github.com/egoist/mygo/tsx` pay zero binary size overhead.
 
+## When to Use TSX Instead of Pure Go
+
+Pure Go with `package ui` and TSX with `package tsx` render to the exact same
+native GPU UI tree, so choosing between them is about workflow and tradeoffs:
+
+**Reach for TSX when:**
+- **You want instant UI iteration.** During `mygo dev`, saving a `.tsx` file
+  recompiles `.moebc` bytecode in milliseconds and hot-reloads the view in place
+  without recompiling or restarting the Go binary.
+- **Your UI has deep, component-heavy layouts.** Declarative JSX with props,
+  `<Show>`, and `<For>` is often easier to read and refactor than deeply nested
+  Go builder closures (`ui.Column().Style(...).Children(func() { ... })`).
+- **Your team (or coding agent) thinks in TypeScript/React/Solid.** Frontend
+  developers can author native MyGo interfaces with familiar signals, JSX, and
+  TypeScript types (`@egoist/mygo-tsx-types`) while keeping business logic,
+  concurrency, and system APIs in Go.
+- **You want web-style ergonomics without a webview.** You get JSX and
+  TypeScript with native GPU rendering, instant startup, and low memory—no
+  WKWebView, WebKitGTK, or WebView2 process.
+- **You need scriptable or dynamically loaded UI.** Because the UI runs in an
+  embedded pure-Go bytecode VM, apps can load or reload views and extensions
+  without recompiling the host binary.
+
+**Stick with pure Go (`package ui`) when:**
+- **Minimal binary size is the top priority** and you do not want to link the
+  `moejs` bytecode VM.
+- **You rely heavily on Go-only `ui` APIs** such as custom `ui.Painter` canvas
+  drawing, shaders, or Go widget packages (`ui/editor`, `ui/richtext`,
+  `ui/chart`, `plugins/terminal`).
+- **You prefer one language end-to-end** with Go's compiler, refactorings, and
+  profiler covering both logic and views.
+
+Both approaches also mix freely in a single application—different windows (or
+even subtrees via `ui.View` / `app.ViewFunc()`) can be written in pure Go or
+TSX as needed.
+
 ## Quick Start
 
 Create a new TSX project with `mygo init`:
