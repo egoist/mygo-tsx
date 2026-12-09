@@ -109,10 +109,9 @@ func (s *TodoService) Summary(ctx context.Context) (string, error) {
 }
 
 func newApp() (*tsx.App, *ui.Signal[int], *TodoService) {
-	// No //go:embed needed:
-	// - `mygo dev` prebuilds app/ -> .mygo/mygo_tsx.moebc and hot-reloads it
-	// - `mygo build` prebuilds app/ -> mygo_tsx.moebc and embeds ONLY bytecode via -overlay
-	// - `go run` / `go test` reads app/ directly from disk
+	// `mygo dev` prebuilds app/ -> .mygo/mygo_tsx.moebc and hot-reloads it.
+	// `mygo build` prebuilds app/ -> mygo_tsx.moebc and embeds it via -overlay.
+	// `go run` / `go test` reads app/ directly from disk.
 	app := tsx.New(tsx.Options{
 		Dir:   "app",
 		Entry: "App.tsx",
