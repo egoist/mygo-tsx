@@ -220,18 +220,25 @@ func (a *App) mountHotReloadBytecode(bcPath, entryPath string, inWindow bool) {
 	if interval <= 0 {
 		interval = 100 * time.Millisecond
 	}
-	go func() {
-		statSig := func() (int64, int64) {
-			var s1, s2 int64
-			if fi, err := os.Stat(bcPath); err == nil {
-				s1 = fi.ModTime().UnixNano() ^ fi.Size()
-			}
-			if fi, err := os.Stat(bcPath + ".err"); err == nil {
-				s2 = fi.ModTime().UnixNano() ^ fi.Size()
-			}
-			return s1, s2
+	type fileStamp struct {
+		mtime int64
+		size  int64
+		ok    bool
+	}
+	statFile := func(p string) fileStamp {
+		fi, err := os.Stat(p)
+		if err != nil {
+			return fileStamp{}
 		}
-		last1, last2 := statSig()
+		return fileStamp{mtime: fi.ModTime().UnixNano(), size: fi.Size(), ok: true}
+	}
+	statSig := func() (fileStamp, fileStamp) {
+		return statFile(bcPath), statFile(bcPath + ".err")
+	}
+	// Snapshot synchronously before spawning the watcher goroutine so edits
+	// immediately after mount are never missed.
+	last1, last2 := statSig()
+	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -294,7 +301,10 @@ func (a *App) mountHotReload(entryPath string, inWindow bool) {
 	if interval <= 0 {
 		interval = 200 * time.Millisecond
 	}
-	go a.watchDir(stop, interval, func() {
+	// Snapshot synchronously before spawning the watcher goroutine so edits
+	// immediately after mount are never missed.
+	initialSnap := snapshotDir(a.opts.Dir)
+	go a.watchDir(stop, interval, initialSnap, func() {
 		a.invalidateCache()
 		if ctx != nil {
 			ctx.Post(func() {
@@ -309,8 +319,12 @@ func (a *App) mountHotReload(entryPath string, inWindow bool) {
 	})
 }
 
-func (a *App) watchDir(stop <-chan struct{}, interval time.Duration, onChange func()) {
-	snap := snapshotDir(a.opts.Dir)
+type dirFileStamp struct {
+	mtime int64
+	size  int64
+}
+
+func (a *App) watchDir(stop <-chan struct{}, interval time.Duration, snap map[string]dirFileStamp, onChange func()) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -327,8 +341,8 @@ func (a *App) watchDir(stop <-chan struct{}, interval time.Duration, onChange fu
 	}
 }
 
-func snapshotDir(dir string) map[string]int64 {
-	m := make(map[string]int64)
+func snapshotDir(dir string) map[string]dirFileStamp {
+	m := make(map[string]dirFileStamp)
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
@@ -338,14 +352,14 @@ func snapshotDir(dir string) map[string]int64 {
 			return nil
 		}
 		if info, err := d.Info(); err == nil {
-			m[p] = info.ModTime().UnixNano() ^ info.Size()
+			m[p] = dirFileStamp{mtime: info.ModTime().UnixNano(), size: info.Size()}
 		}
 		return nil
 	})
 	return m
 }
 
-func sameSnapshot(a, b map[string]int64) bool {
+func sameSnapshot(a, b map[string]dirFileStamp) bool {
 	if len(a) != len(b) {
 		return false
 	}

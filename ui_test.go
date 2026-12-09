@@ -387,9 +387,10 @@ export default function App() {
 	if !tt.HasText("Clicks: 1 / Text: hello") {
 		t.Fatalf("forwarded props.onClick did not fire; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("Forwarded Input"); err != nil {
+	if err := tt.Focus("Forwarded Input"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Key(0, ui.KeyEnd)
 	tt.Type("!")
 	if !tt.HasText("Clicks: 1 / Text: hello!") {
 		t.Fatalf("forwarded two-way signal props.input did not sync; texts=%q", tt.Texts())

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -245,7 +246,7 @@ func TestBytecodeRejectsCorruption(t *testing.T) {
 
 func TestBytecodeDevEnvHotReload(t *testing.T) {
 	dir := t.TempDir()
-	bcPath := dir + "/mygo_tsx.moebc"
+	bcPath := filepath.Join(dir, "mygo_tsx.moebc")
 
 	v1, err := BuildBundle(BuildOptions{
 		Source: `import { Column, Text } from "mygo/ui"
@@ -284,8 +285,12 @@ export default function App() { return <Column><Text>DevBC v2 fixed!</Text></Col
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = writeAtomic(bcPath, v2)
-	_ = removeFile(bcPath + ".err")
+	if err := writeAtomic(bcPath, v2); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeFile(bcPath + ".err"); err != nil {
+		t.Fatal(err)
+	}
 
 	wait.Until(t, "dev bytecode hot reload v2", func() bool {
 		tt.Frame()

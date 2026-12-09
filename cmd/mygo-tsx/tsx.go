@@ -127,8 +127,8 @@ func startTSXDevWatcher(ctx context.Context, c *Config, outPath string) {
 		return
 	}
 	srcDir := tsxDir(c)
+	snap := snapshotTSXDir(srcDir)
 	go func() {
-		snap := snapshotTSXDir(srcDir)
 		ticker := time.NewTicker(150 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -153,8 +153,13 @@ func startTSXDevWatcher(ctx context.Context, c *Config, outPath string) {
 	}()
 }
 
-func snapshotTSXDir(dir string) map[string]int64 {
-	m := make(map[string]int64)
+type tsxFileStamp struct {
+	mtime int64
+	size  int64
+}
+
+func snapshotTSXDir(dir string) map[string]tsxFileStamp {
+	m := make(map[string]tsxFileStamp)
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
@@ -164,14 +169,14 @@ func snapshotTSXDir(dir string) map[string]int64 {
 			return nil
 		}
 		if info, err := d.Info(); err == nil {
-			m[p] = info.ModTime().UnixNano() ^ info.Size()
+			m[p] = tsxFileStamp{mtime: info.ModTime().UnixNano(), size: info.Size()}
 		}
 		return nil
 	})
 	return m
 }
 
-func sameTSXSnapshot(a, b map[string]int64) bool {
+func sameTSXSnapshot(a, b map[string]tsxFileStamp) bool {
 	if len(a) != len(b) {
 		return false
 	}
