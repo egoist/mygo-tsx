@@ -3,18 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": {{json (print .Mygo " dev")}},
-    "dev:ios": {{json (print .Mygo " dev -platform ios")}},
-    "dev:android": {{json (print .Mygo " dev -platform android")}},
-    "build": {{json (print .Mygo " build")}},
-    "generate": {{json (print .Mygo " generate")}},
+    "dev": "go tool mygo dev",
+    "dev:ios": "go tool mygo-tsx build -platform ios/simulator && go tool mygo dev -platform ios",
+    "build": "go tool mygo-tsx build",
+    "generate": "go tool mygo-tsx generate",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@egoist/mygo-tsx-types": {{json .TSXTypes}},
-{{- if .CLI}}
-    "mygo-cli": {{json .CLI}},
-{{- end}}
+    "@egoist/mygo-tsx-types": {{json .Types}},
     "typescript": "^7"
   }
 }

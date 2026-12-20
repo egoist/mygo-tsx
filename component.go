@@ -194,7 +194,7 @@ func (a *App) Component(name string, mount func(p Props)) *App {
 }
 
 // TypedComponent registers a Go-backed UI component like App.Component and also
-// records Go struct type P so `mygo generate` emits strongly-typed JSX props
+// records Go struct type P so `mygo-tsx generate` emits strongly-typed JSX props
 // for it in `app/mygo.d.ts`.
 func TypedComponent[P any](a *App, name string, mount func(p Props)) *App {
 	a.registerComponent(name, mount, reflect.TypeFor[P]())
@@ -208,6 +208,7 @@ func (a *App) registerComponent(name string, mount func(p Props), propsType refl
 	if mount == nil {
 		panic(fmt.Sprintf("tsx: component %q mount func cannot be nil", name))
 	}
+	defer a.bound() // after the unlock
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.components == nil {

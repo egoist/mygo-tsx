@@ -4,7 +4,7 @@ package tsx
 
 import (
 	"github.com/MoeForge/moejs/bytecode"
-	"github.com/egoist/mygo/internal/tsxbc"
+	"github.com/egoist/mygo-tsx/internal/tsxbc"
 )
 
 func compileSourceModule(name, src, ext string) (*compiledMod, error) {

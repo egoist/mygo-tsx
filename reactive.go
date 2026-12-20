@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/MoeForge/moejs/engine"
-	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -150,6 +149,19 @@ func (s *session) jsCreateEffect(_ *engine.Realm, _ engine.Value, args []engine.
 	return engine.Undefined(), nil
 }
 
+// batcher is a store holding nothing, whose Update batches what runs in it.
+var batcher = ui.NewStore(struct{}{})
+
+// batch runs fn with its writes batched, for JavaScript's batch(): what
+// they woke runs once, as it returns, as in a handler. MyGo batches
+// handlers and what a window's Context posts, which most JavaScript runs
+// in, but not a headless session's loop, and has no Batch of its own. A
+// store's Update runs its function in one batch, which nested Updates
+// join (TestBatch checks it). It runs on the main thread, as the graph does.
+func batch(fn func()) {
+	batcher.Update(func(*struct{}) { fn() })
+}
+
 func (s *session) jsBatch(_ *engine.Realm, _ engine.Value, args []engine.Value) (engine.Value, error) {
 	fnVal := engine.Arg(args, 0)
 	if !engine.IsCallable(fnVal) {
@@ -158,7 +170,7 @@ func (s *session) jsBatch(_ *engine.Realm, _ engine.Value, args []engine.Value) 
 	fnObj := fnVal.AsObject()
 	var res engine.Value = engine.Undefined()
 	var callErr error
-	reactive.Batch(func() {
+	batch(func() {
 		res, callErr = s.callFn(fnObj, engine.Undefined(), nil)
 	})
 	return res, callErr

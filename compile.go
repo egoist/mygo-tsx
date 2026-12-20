@@ -4,7 +4,7 @@ package tsx
 
 import (
 	"github.com/MoeForge/moejs/bytecode"
-	"github.com/egoist/mygo/internal/tsxbc"
+	"github.com/egoist/mygo-tsx/internal/tsxbc"
 )
 
 // BuildOptions configures AOT precompilation of a TSX/TypeScript app into a

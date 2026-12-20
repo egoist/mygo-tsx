@@ -21,4 +21,4 @@ Add it to `tsconfig.json`:
 }
 ```
 
-Run `mygo generate` (or `mygo dev`) to generate app-specific `"mygo/go"` declarations for your bound Go services, functions, and signals in `app/mygo.d.ts`.
+Run `go tool mygo-tsx generate` (or `go tool mygo dev`) to generate app-specific `"mygo/go"` declarations for your bound Go services, functions, and signals in `app/mygo.d.ts`.

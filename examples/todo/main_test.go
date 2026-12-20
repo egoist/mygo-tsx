@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/egoist/mygo/tsx"
+	tsx "github.com/egoist/mygo-tsx"
 	"github.com/egoist/mygo/ui"
 )
 

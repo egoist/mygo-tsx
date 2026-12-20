@@ -1,6 +1,6 @@
 {
   "name": "@egoist/mygo-tsx-types",
-  "version": "1.0.0-beta.12",
+  "version": "0.1.0",
   "description": "TypeScript declarations for MyGo TSX native UI apps (mygo/ui, mygo/app, mygo/go, and JSX)",
   "keywords": [
     "mygo",
@@ -12,7 +12,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/egoist/mygo.git",
+    "url": "git+https://github.com/egoist/mygo-tsx.git",
     "directory": "packages/tsx-types"
   },
   "license": "MIT",

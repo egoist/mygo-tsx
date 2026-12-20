@@ -1,13 +1,15 @@
-# Writing Applications in TSX (`package tsx`)
+# Writing Applications in TSX
 
-Package `tsx` lets you write MyGo native UI applications in TypeScript/TSX
+The module `github.com/egoist/mygo-tsx` (package `tsx`) lets you write MyGo
+native UI applications in TypeScript/TSX
 powered by [moejs](https://github.com/MoeForge/moejs) — a pure-Go, zero-cgo
 JavaScript/TypeScript bytecode VM — directly driving MyGo's retained native UI
 engine (`package ui`).
 
 There is **no webview**, **no virtual DOM**, **no JSON serialization** on the UI
 or signal path, and **no Node/Bun runtime dependency**. Apps that do not import
-`github.com/egoist/mygo/tsx` pay zero binary size overhead.
+`github.com/egoist/mygo-tsx` pay nothing for it: it is a module of its own,
+built on MyGo's public API.
 
 ## When to Use TSX Instead of Pure Go
 
@@ -16,8 +18,8 @@ native GPU UI tree, so choosing between them is about workflow and tradeoffs:
 
 **Reach for TSX when:**
 - **You want instant UI iteration.** During `mygo dev`, saving a `.tsx` file
-  recompiles `.moebc` bytecode in milliseconds and hot-reloads the view in place
-  without recompiling or restarting the Go binary.
+  recompiles it in milliseconds and hot-reloads the view in place without
+  recompiling or restarting the Go binary.
 - **Your UI has deep, component-heavy layouts.** Declarative JSX with props,
   `<Show>`, and `<For>` is often easier to read and refactor than deeply nested
   Go builder closures (`ui.Column().Style(...).Children(func() { ... })`).
@@ -49,27 +51,21 @@ import them.
 
 ## Quick Start
 
-Create a new TSX project with `mygo init`:
+Create a new TSX project with `mygo-tsx init`:
 
 ```sh
-mygo init -template tsx my-app
+go run github.com/egoist/mygo-tsx/cmd/mygo-tsx@latest init my-app
 cd my-app
-bun run dev   # or: go tool mygo dev
+go tool mygo dev            # develop: the TSX in app/ reloads as you save it
+go test                     # test the TSX view without a window
+go tool mygo-tsx build      # package the app, the TSX precompiled
 ```
 
-`mygo dev` and `mygo build` precompile `app/` into binary `.moebc` bytecode
-automatically:
-
-```json
-// mygo.json
-{
-  "name": "Counter",
-  "tsx": {
-    "dir": "app",
-    "entry": "App.tsx"
-  }
-}
-```
+The project has MyGo's CLI (`go tool mygo`) and `mygo-tsx` as Go tools.
+MyGo's CLI runs and packages the app as for any MyGo app; `mygo-tsx` adds what
+TSX needs: it precompiles the TSX into bytecode for release builds and writes
+the TypeScript declarations of what Go binds. By convention the sources are in
+`app/`, with `App.tsx` (or `main.tsx`, `index.tsx`) the entry.
 
 ```go
 package main
@@ -78,7 +74,7 @@ import (
 	"log"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/tsx"
+	tsx "github.com/egoist/mygo-tsx"
 )
 
 func main() {
@@ -247,7 +243,7 @@ tsx.TypedComponent[EditorProps](app, "CodeEditor", func(p tsx.Props) {
 })
 ```
 
-`mygo generate` emits strongly-typed JSX props for `CodeEditor` under
+`mygo-tsx generate` emits strongly-typed JSX props for `CodeEditor` under
 `"mygo/go"`:
 
 ```tsx
@@ -311,60 +307,71 @@ bun add -d @egoist/mygo-tsx-types
 }
 ```
 
-`mygo generate` (and `mygo dev`, automatically on Go rebuilds) generates
-`<tsx.dir>/mygo.d.ts` augmenting `"mygo/go"` with your app's own bound Go
-services, functions, and signals:
+`mygo-tsx generate` writes `app/mygo.d.ts`, augmenting `"mygo/go"` with your
+app's own bound Go services, functions, signals and components:
 
 ```sh
-mygo generate
+go tool mygo-tsx generate
 ```
+
+It builds the app and runs it with `MYGO_TSX_GENERATE`, where package `tsx`
+writes the declarations as the app binds, and with MyGo's `MYGO_GENERATE`,
+which makes `mygo.App.Run` return before opening a window, so it works on a
+machine without a display. In development (`mygo dev`, `go run`) the app also
+writes them as its first view mounts, so they follow the bindings as `mygo dev`
+rebuilds it. A test can call `app.WriteTypes(path)`.
 
 Type generation is excluded from production builds (`-tags mygo_noinspector`),
 so no type-generation code is linked into release binaries.
 
-## Bytecode Prebuilding in Dev and Production (`.moebc`)
+## Bytecode Prebuilding (`.moebc`)
 
-TSX applications are precompiled into compact, verified binary moejs bytecode
-(`.moebc`) in **both development and production**. The running app loads
-bytecode directly with **zero runtime TSX transpilation, zero TypeScript
-parsing, and zero bytecode compilation**.
+Release builds run TSX precompiled into compact, verified binary moejs bytecode
+(`.moebc`), with **zero runtime TSX transpilation, TypeScript parsing, or
+bytecode compilation**.
 
-### Automatic with `mygo dev` and `mygo build`
+### `mygo-tsx build`
 
-Configure `"tsx"` in `mygo.json` (or `mygo.config.ts`):
-
-```json
-{
-  "name": "My TSX App",
-  "tsx": {
-    "dir": "app",
-    "entry": "App.tsx"
-  }
-}
+```sh
+go tool mygo-tsx build [-dir app] [-entry App.tsx] [mygo build flags]
 ```
 
-And in `main.go`:
+1. Precompiles the whole TSX/TypeScript module graph in `app/` (including
+   `EarlyExports` variants for cyclic imports) into bytecode, stripping source
+   text while keeping `file:line:col` line tables for stack traces.
+2. Writes it into the main package for the length of the build, with a Go file
+   that embeds it and calls `tsx.SetPrebuilt(...)` (`mygo_tsx_bytecode.go` and
+   `mygo_tsx_bytecode.moebc`, removed afterwards).
+3. Runs MyGo's `mygo build` with the other arguments (`-platform web`,
+   `-platform ios`…) and `GOFLAGS=-tags=mygo_tsx_prebuilt`, which leaves
+   `moejs/syntax`, `moejs/compiler` and the TSX transpiler out of the app
+   (about 1 MB smaller).
 
-```go
-app := tsx.New()
-```
+The MyGo CLI is `go tool mygo` when the module has it as a tool, else `mygo` on
+the `PATH`; `MYGO_CLI` names another.
 
-- During **`mygo dev`**:
-  1. Precompiles `app/` → `.mygo/mygo_tsx.moebc` (~1–2ms) and compiles the Go app with `-tags mygo_tsx_prebuilt` (faster Go rebuilds, no TS compiler linked).
-  2. Passes `MYGO_TSX_BYTECODE=.mygo/mygo_tsx.moebc` to the app.
-  3. Watches `app/` for `.tsx`/`.ts` edits, recompiles `.moebc` in milliseconds, and hot-reloads the native UI in place **without restarting the Go binary** (showing an inline native error view on syntax errors and recovering automatically on fix).
-- During **`mygo build`**:
-  1. Precompiles the entire TSX/TypeScript module graph (including `EarlyExports` variants for cyclic imports) into `mygo_tsx.moebc` (stripping source text while preserving `file:line:col` line tables for stack traces).
-  2. Embeds the binary `.moebc` bytecode into the main package via `go build -overlay` calling `tsx.SetPrebuilt(...)`.
-  3. Passes `-tags mygo_tsx_prebuilt`, which dead-code-eliminates `moejs/syntax`, `moejs/compiler`, and `internal/tsxbc/transpile.go` from the production binary (~1 MB smaller).
-- During direct **`go run` / `go test`**: reads `app/` directly from disk with zero setup.
+### In development
+
+- On a computer (`go tool mygo dev`, `go run`, `go test`), `tsx.New()` reads
+  `app/` from disk, and reloads it in place as it changes.
+- On a phone or in a browser the app cannot read `app/`: embed the bytecode
+  into the main package first, and keep it up to date while you work:
+
+  ```sh
+  go tool mygo-tsx bytecode -embed -watch &   # rebuilds as the TSX changes
+  go tool mygo dev -platform ios              # or android, or -web
+  ```
+
+  `mygo dev` follows embedded files, so it rebuilds and relaunches the app as
+  the bytecode changes. On a computer the sources in `app/` still win over the
+  embedded bytecode in development; add the two files to `.gitignore`.
 
 ### Manual / `go generate` Prebuilding
 
 You can also precompile a `.moebc` bundle directly with the CLI or Go API:
 
 ```sh
-mygo tsx build -dir app -entry App.tsx -o app.moebc
+go tool mygo-tsx bytecode -dir app -entry App.tsx -o app.moebc
 go build -tags mygo_tsx_prebuilt,mygo_noinspector -ldflags "-s -w -X github.com/egoist/mygo.production=1" .
 ```
 
@@ -378,9 +385,10 @@ app := tsx.New(tsx.Options{Bytecode: appBytecode})
 ## Hot Reload in Development
 
 Hot reload is enabled automatically in development:
-- With `mygo dev`, edits under `tsx.dir` recompile `.mygo/mygo_tsx.moebc` in
-  milliseconds and remount the native UI in place without restarting Go.
-- With direct `go run`, edits under `Dir` reload automatically whenever
-  `mygo.IsDev()` is true.
+- With `mygo dev` or `go run`, edits under `app/` (or `Options.Dir`) recompile
+  in milliseconds and remount the native UI in place without restarting Go,
+  whenever `mygo.IsDev()` is true.
+- `MYGO_TSX_BYTECODE` names a `.moebc` file to run and reload as it changes
+  instead, which `mygo-tsx bytecode -watch -o <file>` keeps up to date.
 - Syntax or runtime errors render in an inline native UI error view and recover
   automatically once fixed.

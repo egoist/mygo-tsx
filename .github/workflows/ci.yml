@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build
+        shell: bash
+        run: |
+          go build ./...
+          GOOS=linux go build ./...
+          GOOS=darwin go build ./...
+          GOOS=windows go build ./...
+          GOOS=js GOARCH=wasm go build $(GOOS=js GOARCH=wasm go list ./... | grep -v /cmd/)
+      - name: Vet
+        shell: bash
+        run: |
+          go vet ./...
+          GOOS=linux go vet ./...
+          GOOS=darwin go vet ./...
+          GOOS=windows go vet ./...
+          GOOS=js GOARCH=wasm go vet $(GOOS=js GOARCH=wasm go list ./... | grep -v /cmd/)
+          go vet -tags mygo_noinspector ./...
+          go vet -tags mygo_tsx_prebuilt .
+      - name: gofmt
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: Test
+        run: go test ./...
+      - name: Test without the compiler
+        run: go test -tags mygo_tsx_prebuilt .
+      - name: Test with the race detector
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race ./...

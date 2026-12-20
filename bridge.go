@@ -116,6 +116,7 @@ func (a *App) bindService(name string, svc any, forceAsync bool) error {
 		bs.methods = append(bs.methods, bc)
 	}
 
+	defer a.bound() // after the unlock
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.services == nil {
@@ -186,6 +187,7 @@ func (a *App) bindFunc(name string, fn any, forceAsync bool) error {
 		}
 	}
 
+	defer a.bound() // after the unlock
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.funcs == nil {
@@ -201,6 +203,7 @@ func (a *App) bindFunc(name string, fn any, forceAsync bool) error {
 
 // BindFunc0 registers a zero-argument Go function with zero reflection overhead.
 func BindFunc0[R any](a *App, name string, fn func() R) *App {
+	defer a.bound() // after the unlock
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.registerFastFuncLocked(name, reflect.TypeOf(fn), func(s *session, _ []engine.Value) (engine.Value, error) {
@@ -211,6 +214,7 @@ func BindFunc0[R any](a *App, name string, fn func() R) *App {
 
 // BindFunc1 registers a 1-argument Go function with zero reflection overhead.
 func BindFunc1[A, R any](a *App, name string, fn func(A) R) *App {
+	defer a.bound() // after the unlock
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.registerFastFuncLocked(name, reflect.TypeOf(fn), func(s *session, args []engine.Value) (engine.Value, error) {
@@ -229,6 +233,7 @@ func BindFunc1[A, R any](a *App, name string, fn func(A) R) *App {
 
 // BindFunc2 registers a 2-argument Go function with zero reflection overhead.
 func BindFunc2[A, B, R any](a *App, name string, fn func(A, B) R) *App {
+	defer a.bound() // after the unlock
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.registerFastFuncLocked(name, reflect.TypeOf(fn), func(s *session, args []engine.Value) (engine.Value, error) {
@@ -247,6 +252,7 @@ func BindFunc2[A, B, R any](a *App, name string, fn func(A, B) R) *App {
 
 // BindFuncErr1 registers a 1-argument Go function returning (R, error) with zero reflection overhead.
 func BindFuncErr1[A, R any](a *App, name string, fn func(A) (R, error)) *App {
+	defer a.bound() // after the unlock
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.registerFastFuncLocked(name, reflect.TypeOf(fn), func(s *session, args []engine.Value) (engine.Value, error) {
@@ -265,6 +271,7 @@ func BindFuncErr1[A, R any](a *App, name string, fn func(A) (R, error)) *App {
 
 // BindFuncErr2 registers a 2-argument Go function returning (R, error) with zero reflection overhead.
 func BindFuncErr2[A, B, R any](a *App, name string, fn func(A, B) (R, error)) *App {
+	defer a.bound() // after the unlock
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.registerFastFuncLocked(name, reflect.TypeOf(fn), func(s *session, args []engine.Value) (engine.Value, error) {
@@ -362,6 +369,7 @@ func BindSignal[T comparable](a *App, name string, sig *ui.Signal[T]) *App {
 		},
 	}
 
+	defer a.bound() // after the unlock
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.signals == nil {

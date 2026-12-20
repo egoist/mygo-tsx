@@ -1,0 +1,7 @@
+node_modules/
+build/
+dist/
+.mygo/
+mygo_tsx_bytecode.go
+mygo_tsx_bytecode.moebc
+*.moebc

@@ -404,7 +404,8 @@ func jsToGoTyped[T any](r *engine.Realm, v engine.Value) (T, error) {
 	if !rv.IsValid() {
 		return zero, nil
 	}
-	return rv.Interface().(T), nil
+	out, _ := rv.Interface().(T) // a nil interface, as undefined to any, is the zero T
+	return out, nil
 }
 
 // jsArrayValues returns a slice of elements from a JS array (zero allocation

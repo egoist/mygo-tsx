@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/MoeForge/moejs/engine"
-	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo-tsx/internal/wait"
 	"github.com/egoist/mygo/ui"
 )
 

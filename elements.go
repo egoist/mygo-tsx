@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/MoeForge/moejs/engine"
-	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -1253,14 +1252,18 @@ func (s *session) mountFor(props *engine.Object, propsVal, childrenVal engine.Va
 	itemsFn := s.readForItems(props, propsVal, keyFn)
 
 	// Keep per-key index signals so reordering updates only index() without remounting rows.
-	// Use reactive.NewWatch so signal updates happen in apply (untracked, non-owned) rather
-	// than inside ui.For's compute function.
+	// Set them in a Watch's apply (untracked, non-owned) rather than inside
+	// ui.For's compute function. The items go through a memo first: a
+	// constant list reads no signal, and a Watch reading nothing is
+	// reported in development, while one reading a memo that never changes
+	// is not.
 	var latestItems []forItem
 	itemsVer := ui.NewSignal(0)
 	idxSigs := make(map[forKey]*ui.Signal[int])
 	latestIdx := make(map[forKey]int)
 
-	w := reactive.NewWatch(itemsFn, func(items, _ []forItem) {
+	itemsMemo := ui.NewMemoFunc(itemsFn, nil)
+	ui.WatchFunc(itemsMemo.Get, func(items, _ []forItem) {
 		latestItems = items
 		for i, it := range items {
 			latestIdx[it.key] = i
@@ -1270,9 +1273,6 @@ func (s *session) mountFor(props *engine.Object, propsVal, childrenVal engine.Va
 		}
 		itemsVer.Set(ui.Untrack(itemsVer.Get) + 1)
 	}, nil)
-	if w.Static() {
-		w.Dispose()
-	}
 
 	ui.For(func() []forItem {
 		_ = itemsVer.Get()
@@ -1719,7 +1719,7 @@ func bindTwoWayJSSignal[T comparable](
 		return def
 	})
 	goSig := ui.NewSignal(initVal)
-	reactive.NewWatch(
+	ui.WatchFunc(
 		func() res {
 			v, ok := decode(jSig.sig.Get())
 			return res{v, ok}
@@ -1731,7 +1731,7 @@ func bindTwoWayJSSignal[T comparable](
 		},
 		func(a, b res) bool { return a == b },
 	)
-	reactive.NewWatch(
+	ui.WatchFunc(
 		goSig.Get,
 		func(cur, _ T) {
 			if prev, ok := decode(ui.Untrack(jSig.sig.Get)); !ok || prev != cur {
@@ -1764,7 +1764,7 @@ func bindTwoWayGoSignal[T comparable](
 		return def
 	})
 	goSig := ui.NewSignal(initVal)
-	reactive.NewWatch(
+	ui.WatchFunc(
 		func() res {
 			v, err := gSig.get(s.r)
 			if err != nil {
@@ -1780,7 +1780,7 @@ func bindTwoWayGoSignal[T comparable](
 		},
 		func(a, b res) bool { return a == b },
 	)
-	reactive.NewWatch(
+	ui.WatchFunc(
 		goSig.Get,
 		func(cur, _ T) {
 			prevV := ui.Untrack(func() engine.Value { v, _ := gSig.get(s.r); return v })
@@ -1805,25 +1805,21 @@ func bindGetterSignalProp[T comparable](
 		ok bool
 	}
 	goSig := ui.NewSignal(def)
-	w := reactive.NewWatch(
-		func() res {
-			v, err := s.callFn(fn, thisVal, nil)
-			if err != nil {
-				return res{}
-			}
-			val, ok := decode(v)
-			return res{val, ok}
-		},
-		func(cur, _ res) {
-			if cur.ok && ui.Untrack(goSig.Get) != cur.v {
-				goSig.Set(cur.v)
-			}
-		},
-		func(a, b res) bool { return a == b },
-	)
-	if w.Static() {
-		w.Dispose()
-	}
+	// A getter of plain values reads no signal: read through a memo, so
+	// that the Watch depends on something (see mountFor).
+	got := ui.NewMemo(func() res {
+		v, err := s.callFn(fn, thisVal, nil)
+		if err != nil {
+			return res{}
+		}
+		val, ok := decode(v)
+		return res{val, ok}
+	})
+	ui.Watch(got.Get, func(cur, _ res) {
+		if cur.ok && ui.Untrack(goSig.Get) != cur.v {
+			goSig.Set(cur.v)
+		}
+	})
 	return goSig
 }
 

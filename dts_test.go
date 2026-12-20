@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/internal/tsxgen"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -29,7 +28,7 @@ type dtsCardProps struct {
 	Value   string `json:"value,omitempty"`
 }
 
-func TestGenerateTSXTypesHook(t *testing.T) {
+func TestWriteTypes(t *testing.T) {
 	app := New()
 	defer app.Close()
 
@@ -38,8 +37,8 @@ func TestGenerateTSXTypesHook(t *testing.T) {
 	TypedComponent[dtsCardProps](app, "CustomCard", func(p Props) {})
 
 	out := filepath.Join(t.TempDir(), "mygo.d.ts")
-	if err := tsxgen.Write(out); err != nil {
-		t.Fatalf("tsxgen.Write: %v", err)
+	if err := app.WriteTypes(out); err != nil {
+		t.Fatalf("WriteTypes: %v", err)
 	}
 	raw, err := os.ReadFile(out)
 	if err != nil {
@@ -59,6 +58,29 @@ func TestGenerateTSXTypesHook(t *testing.T) {
 	} {
 		if !strings.Contains(dts, want) {
 			t.Errorf("generated mygo.d.ts missing %q\ndts:\n%s", want, dts)
+		}
+	}
+}
+
+// Under MYGO_TSX_GENERATE (mygo-tsx generate), the file holds every binding
+// made so far, after each one: the app writes it with no call of its own.
+func TestTypesWrittenAsBound(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "app", "mygo.d.ts")
+	t.Setenv(typesEnv, out)
+	app := New()
+	defer app.Close()
+	if raw, err := os.ReadFile(out); err != nil || !strings.Contains(string(raw), `declare module "mygo/go"`) {
+		t.Fatalf("after New: %q, %v", raw, err)
+	}
+	app.BindAs("Math", dtsMathService{})
+	BindFunc1(app, "double", func(n int) int { return n * 2 })
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`export namespace Math`, `export function double(arg0: number): number;`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("mygo.d.ts missing %q:\n%s", want, raw)
 		}
 	}
 }

@@ -4,7 +4,7 @@ import (
 	"sync"
 
 	"github.com/MoeForge/moejs/bytecode"
-	"github.com/egoist/mygo/internal/tsxbc"
+	"github.com/egoist/mygo-tsx/internal/tsxbc"
 )
 
 // Bundle is a precompiled TSX/TypeScript module graph ready to link and run
@@ -38,7 +38,7 @@ var prebuiltState struct {
 }
 
 // SetPrebuilt registers precompiled .moebc bytecode for the process.
-// `mygo build` generates an init() call to SetPrebuilt via -overlay so
+// `mygo-tsx build` generates an init() call to SetPrebuilt in the main package so
 // production apps automatically load prebuilt bytecode without changing Go code.
 func SetPrebuilt(data []byte) {
 	prebuiltState.mu.Lock()

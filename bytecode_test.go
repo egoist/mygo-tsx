@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo-tsx/internal/wait"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -219,6 +219,38 @@ func TestBytecodeSetPrebuiltOverridesDir(t *testing.T) {
 	}
 }
 
+// With no options, the sources in ./app win over embedded bytecode in
+// development (mygo-tsx bytecode -embed, for phones and browsers), and the
+// bytecode wins in production.
+func TestSourcesWinOverEmbeddedInDev(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app", "App.tsx"), []byte(`export function origin(): string { return "from-sources" }`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bcBytes, err := BuildBundle(BuildOptions{
+		Source: `export function origin(): string { return "from-bytecode" }`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetPrebuilt(bcBytes)
+	defer SetPrebuilt(nil)
+	t.Chdir(dir)
+
+	for _, c := range []struct{ env, want string }{{"", "from-sources"}, {"production", "from-bytecode"}} {
+		t.Setenv("MYGO_ENV", c.env)
+		app := New()
+		got, err := Call[string](app, "origin")
+		app.Close()
+		if err != nil || got != c.want {
+			t.Errorf("MYGO_ENV=%q: origin = %q, %v; want %q", c.env, got, err, c.want)
+		}
+	}
+}
+
 func TestBytecodeRejectsCorruption(t *testing.T) {
 	bcBytes, err := BuildBundle(BuildOptions{
 		Source: `export const x = 1`,
@@ -298,19 +330,14 @@ export default function App() { return <Column><Text>DevBC v2 fixed!</Text></Col
 	})
 }
 
-func TestZeroConfigNewDiscoversMygoJSON(t *testing.T) {
+// New with no options runs ./app, finding its entry there.
+func TestZeroConfigNewFindsApp(t *testing.T) {
 	dir := t.TempDir()
-	uiDir := filepath.Join(dir, "frontend")
+	uiDir := filepath.Join(dir, "app")
 	if err := os.MkdirAll(uiDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "mygo.json"), []byte(`{
-		"name": "ZeroConfig",
-		"tsx": { "dir": "frontend", "entry": "Main.tsx" }
-	}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(uiDir, "Main.tsx"), []byte(`
+	if err := os.WriteFile(filepath.Join(uiDir, "main.tsx"), []byte(`
 import { Column, Text } from "mygo/ui"
 export default function App() { return <Column><Text>Zero config works</Text></Column> }
 `), 0o644); err != nil {

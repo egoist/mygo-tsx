@@ -2,4 +2,7 @@
 
 package tsx
 
-func (a *App) registerTypeGen() {}
+// bound writes declarations only in development builds.
+func (a *App) bound() {}
+
+func (a *App) devTypes() {}

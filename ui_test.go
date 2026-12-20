@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo-tsx/internal/wait"
 	"github.com/egoist/mygo/ui"
 )
 

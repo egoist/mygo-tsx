@@ -3,7 +3,6 @@ package tsx
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -25,7 +24,7 @@ import (
 // Options configures a tsx.App.
 type Options struct {
 	// Bytecode provides precompiled .moebc binary bytecode (created by
-	// `mygo tsx build` or tsx.BuildBundle). When set, no TSX transpilation or
+	// `mygo-tsx bytecode` or tsx.BuildBundle). When set, no TSX transpilation or
 	// TypeScript compilation runs at startup.
 	Bytecode []byte
 	// Bundle provides an already-decoded *Bundle (from DecodeBundle).
@@ -58,7 +57,8 @@ type cachedModule struct {
 // App manages a TSX/TypeScript application, its bound Go services/functions/signals,
 // prebuilt or dev-compiled module cache, and active UI or headless sessions.
 type App struct {
-	opts Options
+	opts       Options
+	sourcesWin bool // the sources found in ./app, not the embedded bytecode (see New)
 
 	mu             sync.RWMutex
 	services       map[string]*boundService
@@ -88,57 +88,51 @@ type App struct {
 	nextSeq   uint64
 	closed    chan struct{}
 	closeOnce sync.Once
+
+	devTypesOnce sync.Once
 }
 
 const hotReloadInterval = 100 * time.Millisecond
 
 // New creates a new TSX application.
 //
-// With no options (`tsx.New()`), it loads the bytecode prebuilt by `mygo dev`
-// or `mygo build` (configured under `"tsx"` in `mygo.json` / `mygo.config.ts`),
-// and when run directly with `go run` / `go test` it reads `"tsx"` from
-// `mygo.json` or falls back to `./app`.
+// With no options (`tsx.New()`), it loads the bytecode `mygo-tsx build`
+// embedded in a production build, and otherwise the sources in ./app,
+// reloaded as they change in development (`mygo dev`, `go run`).
 func New(opts ...Options) *App {
 	var o Options
 	if len(opts) > 0 {
 		o = opts[0]
 	}
+	// In development the sources in ./app win over bytecode embedded with
+	// `mygo-tsx bytecode -embed` (for phones and browsers, which cannot
+	// read them): on a computer they reload in place as they change.
+	sourcesWin := false
 	if o.Dir == "" && o.FS == nil && o.Source == "" && len(o.Modules) == 0 &&
 		len(o.Bytecode) == 0 && o.Bundle == nil &&
-		len(Prebuilt()) == 0 && os.Getenv("MYGO_TSX_BYTECODE") == "" {
+		(len(Prebuilt()) == 0 || mygo.IsDev()) && os.Getenv("MYGO_TSX_BYTECODE") == "" {
 		dir, entry := discoverTSXConfig()
 		o.Dir = dir
 		if o.Entry == "" {
 			o.Entry = entry
 		}
+		sourcesWin = dir != ""
 	}
 	a := &App{
-		opts:     o,
-		modCache: make(map[string]cachedModule),
-		sessions: make(map[*session]struct{}),
-		closed:   make(chan struct{}),
+		opts:       o,
+		sourcesWin: sourcesWin,
+		modCache:   make(map[string]cachedModule),
+		sessions:   make(map[*session]struct{}),
+		closed:     make(chan struct{}),
 	}
-	a.registerTypeGen()
+	a.bound()
 	return a
 }
 
+// discoverTSXConfig finds the app's sources by convention: the directory
+// app, in the working directory (the project's, under mygo dev and go run),
+// with the entry found in it (App.tsx, main.tsx or index.tsx).
 func discoverTSXConfig() (dir, entry string) {
-	if raw, err := os.ReadFile("mygo.json"); err == nil {
-		var cfg struct {
-			TSX *struct {
-				Dir   string `json:"dir"`
-				Entry string `json:"entry"`
-			} `json:"tsx"`
-		}
-		if json.Unmarshal(raw, &cfg) == nil && cfg.TSX != nil {
-			dir = cfg.TSX.Dir
-			entry = cfg.TSX.Entry
-			if dir == "" {
-				dir = "app"
-			}
-			return dir, entry
-		}
-	}
 	if fi, err := os.Stat("app"); err == nil && fi.IsDir() {
 		return "app", ""
 	}
@@ -197,13 +191,14 @@ func ViewFuncSource(source string) func() {
 	return New(Options{Source: source}).ViewFunc()
 }
 
-// devBytecodePath returns the live prebuilt .moebc path set by `mygo dev` via
-// MYGO_TSX_BYTECODE, when this App was not given explicit inline source/bytecode.
+// devBytecodePath returns the .moebc file to load and reload as it changes, named by
+// MYGO_TSX_BYTECODE (which `mygo-tsx bytecode -watch` keeps up to date), when
+// this App was not given explicit inline source/bytecode.
 func (a *App) devBytecodePath() string {
 	if a.opts.Bundle != nil || len(a.opts.Bytecode) > 0 || a.opts.Source != "" || a.opts.Modules != nil {
 		return ""
 	}
-	if len(Prebuilt()) > 0 {
+	if len(Prebuilt()) > 0 || a.sourcesWin {
 		return ""
 	}
 	return os.Getenv("MYGO_TSX_BYTECODE")
@@ -214,7 +209,7 @@ func (a *App) hasPrebuilt() bool {
 	if a.opts.Bundle != nil || len(a.opts.Bytecode) > 0 {
 		return true
 	}
-	if a.opts.Source == "" && a.opts.Modules == nil && (len(Prebuilt()) > 0 || os.Getenv("MYGO_TSX_BYTECODE") != "") {
+	if a.opts.Source == "" && a.opts.Modules == nil && !a.sourcesWin && (len(Prebuilt()) > 0 || os.Getenv("MYGO_TSX_BYTECODE") != "") {
 		return true
 	}
 	return false
@@ -344,6 +339,7 @@ func (a *App) resolveEntryName(entry ...string) string {
 }
 
 func (a *App) mountHotReload(entryPath string, inWindow bool) {
+	a.devTypes()
 	rev := ui.NewSignal(0)
 	ctx := ui.Current()
 	stop := make(chan struct{})

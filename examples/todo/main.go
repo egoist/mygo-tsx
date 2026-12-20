@@ -1,7 +1,7 @@
-// tsx-app demonstrates writing a MyGo native UI application in TSX powered by
+// todo demonstrates writing a MyGo native UI application in TSX powered by
 // moejs (pure Go, zero cgo, zero webview, zero virtual DOM).
 //
-//	go run ./examples/tsx-app
+//	go run ./examples/todo
 package main
 
 import (
@@ -12,7 +12,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/tsx"
+	tsx "github.com/egoist/mygo-tsx"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -109,7 +109,7 @@ func (s *TodoService) Summary(ctx context.Context) (string, error) {
 }
 
 func newApp() (*tsx.App, *ui.Signal[int], *TodoService) {
-	// Configured once in mygo.json ("tsx": {"dir": "app", "entry": "App.tsx"}).
+	// The sources are in ./app, with App.tsx its entry.
 	app := tsx.New()
 
 	svc := newTodoService()
