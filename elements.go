@@ -925,7 +925,7 @@ func (s *session) mountNumberInput(props *engine.Object, propsVal engine.Value) 
 		step = 1
 	}
 	sig := s.bindFloatSignalProp(props, propsVal, s.keys.value, lo)
-	el := ui.NumberInput(sig, lo, hi, step)
+	el := ui.NumberInput(sig, lo, hi, step).Element
 	s.wireFloatOnChange(el, props, sig)
 	s.applyCommonProps(el, props, propsVal)
 	return s.wrapElement(el), nil
